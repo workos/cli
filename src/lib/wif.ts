@@ -28,7 +28,8 @@
 import { exitWithError } from '../utils/output.js';
 import { redactRegisteredSecrets, registerSecret } from '../utils/redact.js';
 
-export const WIF_DEFAULT_AUDIENCE = 'https://api.workos.com';
+/** The audience WorkOS accepts for a client's workload tokens; the server derives it from the client ID. */
+export const wifAudience = (clientId: string): string => `urn:workos:client:${clientId}`;
 export const WIF_RESOURCE = 'https://api.workos.com';
 export const WIF_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
 export const ENVIRONMENT_ID_HEADER = 'x-url-environment-id';
@@ -67,8 +68,8 @@ const ID_TOKEN_PERMISSION_HINT =
 const OAUTH_ERROR_HINTS: Record<string, string> = {
   invalid_grant:
     "None of the M2M application's trust rules matched this workflow run, or the GitHub OIDC token expired or was already used. " +
-    "Check the trust rule's repository and ref against this run, that the trust rule has not expired, " +
-    "and that WORKOS_WIF_AUDIENCE is the application's audience, then re-run the job.",
+    "Check the trust rule's repository, workflow file (job_workflow_ref) and ref against this run, " +
+    'and that the trust rule has not expired, then re-run the job.',
   invalid_target: `The resource is not one this token endpoint issues tokens for. Check that WORKOS_WIF_TOKEN_URL is the endpoint for the WorkOS API (the CLI asks for ${WIF_RESOURCE}).`,
   invalid_client:
     'Set WORKOS_CLIENT_ID to the client ID of the M2M application that has the GitHub trust rule, ' +
@@ -384,7 +385,7 @@ function attemptsSuffix(attempts: number): string {
 async function exchangeForAccessToken(): Promise<CachedToken> {
   // Fail on configuration before any network call.
   const tokenUrl = resolveTokenUrl();
-  const audience = process.env.WORKOS_WIF_AUDIENCE || WIF_DEFAULT_AUDIENCE;
+  const audience = wifAudience(process.env.WORKOS_CLIENT_ID ?? '');
 
   for (let attempt = 1; ; attempt++) {
     // A fresh GitHub OIDC token for every attempt: WorkOS accepts each one

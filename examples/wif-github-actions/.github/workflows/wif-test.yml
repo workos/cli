@@ -27,8 +27,6 @@ env:
   WORKOS_WIF_TOKEN_URL: ${{ vars.WORKOS_WIF_TOKEN_URL }}
   WORKOS_API_URL: ${{ vars.WORKOS_API_URL || 'https://api.workos.com' }}
   WORKOS_ENVIRONMENT_ID: ${{ vars.WORKOS_ENVIRONMENT_ID }}
-  # Must match the audience in the M2M application's trust rule.
-  WORKOS_WIF_AUDIENCE: https://api.workos.com
 
 jobs:
   curl:
@@ -52,10 +50,12 @@ jobs:
             exit 1
           fi
 
-          echo "::group::1. Request a GitHub OIDC token (audience ${WORKOS_WIF_AUDIENCE})"
+          # WorkOS accepts only the audience it derives from the client ID.
+          audience="urn:workos:client:${WORKOS_CLIENT_ID}"
+          echo "::group::1. Request a GitHub OIDC token (audience ${audience})"
           id_token=$(curl -sS --fail \
             -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            --get --data-urlencode "audience=${WORKOS_WIF_AUDIENCE}" \
+            --get --data-urlencode "audience=${audience}" \
             "${ACTIONS_ID_TOKEN_REQUEST_URL}" | jq -r '.value // empty')
           if [ -z "$id_token" ]; then
             echo "::error::GitHub returned no OIDC token."

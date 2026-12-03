@@ -229,24 +229,24 @@ describe('workload identity federation (wif)', () => {
   });
 
   describe('GitHub OIDC token request', () => {
-    it('requests the default audience with the Actions request token', async () => {
+    it("requests the client's audience with the Actions request token", async () => {
       await getWifAccessToken();
 
       const [call] = githubCalls();
       const url = new URL(call!.url);
       expect(url.origin + url.pathname).toBe('https://pipelines.actions.githubusercontent.com/abc123/idtoken');
       expect(url.searchParams.get('api-version')).toBe('2.0');
-      expect(url.searchParams.get('audience')).toBe('https://api.workos.com');
+      expect(url.searchParams.get('audience')).toBe('urn:workos:client:client_m2m_123');
       expect(call!.init?.method).toBe('GET');
       expect(headersOf(call!).get('authorization')).toBe(`Bearer ${REQUEST_TOKEN}`);
     });
 
-    it('WORKOS_WIF_AUDIENCE overrides the audience, URL-encoded as a proper parameter', async () => {
-      process.env.WORKOS_WIF_AUDIENCE = 'https://custom.example.com/aud?x=1&y=2';
+    it('ignores a leftover WORKOS_WIF_AUDIENCE, since WorkOS accepts only the client audience', async () => {
+      process.env.WORKOS_WIF_AUDIENCE = 'https://api.workos.com';
       await getWifAccessToken();
 
       const url = new URL(githubCalls()[0]!.url);
-      expect(url.searchParams.get('audience')).toBe('https://custom.example.com/aud?x=1&y=2');
+      expect(url.searchParams.get('audience')).toBe('urn:workos:client:client_m2m_123');
       expect(url.searchParams.get('api-version')).toBe('2.0');
       expect(url.searchParams.getAll('audience')).toHaveLength(1);
     });
@@ -510,9 +510,11 @@ describe('workload identity federation (wif)', () => {
       tokenHandler = () => json({ error: 'invalid_grant' }, 400);
       await expectCliExit(resolveApiKeyAsync());
       const message = stderr.join('\n');
-      expect(message).toContain("Check the trust rule's repository and ref against this run");
+      expect(message).toContain(
+        "Check the trust rule's repository, workflow file (job_workflow_ref) and ref against this run",
+      );
       expect(message).toContain('that the trust rule has not expired');
-      expect(message).toContain("WORKOS_WIF_AUDIENCE is the application's audience");
+      expect(message).toContain('workflow file (job_workflow_ref)');
       expect(message).not.toContain('enabled');
     });
 
