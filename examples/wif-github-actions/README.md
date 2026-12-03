@@ -36,7 +36,7 @@ Under **Settings → Secrets and variables → Actions → Variables**, add thes
 | `WORKOS_API_URL`        | WorkOS API base URL. Leave it unset for `https://api.workos.com`                                                                      |
 | `WORKOS_ENVIRONMENT_ID` | The environment the M2M application belongs to (`environment_...`), sent as the `x-url-environment-id` header. Machine tokens need it |
 
-The CLI also reads `WORKOS_WIF_AUDIENCE` (default `https://api.workos.com`) and `WORKOS_WIF_SCOPE` (optional, sent as `scope` only when set). The workflow pins the audience to the default.
+The CLI also reads `WORKOS_WIF_SCOPE` (optional, sent as `scope` only when set). The job requests its GitHub OIDC token for the audience `urn:workos:client:<WORKOS_CLIENT_ID>`. WorkOS derives that audience from the client ID, so there is nothing to set.
 
 ## 3. Seed the M2M application and its trust rule in WorkOS
 
@@ -46,14 +46,13 @@ In the WorkOS environment you're testing against:
 2. Create an M2M application. Its client ID is `WORKOS_CLIENT_ID`.
 3. Add a GitHub trust rule to the application:
    - **Issuer:** `https://token.actions.githubusercontent.com`
-   - **Audience:** `https://api.workos.com`. It must match the `audience` the job requests (`WORKOS_WIF_AUDIENCE`).
-   - **Claims:** `repository_id` set to your test repository's numeric ID, and `ref` set to the branch you'll run from, such as `refs/heads/main`.
+   - **Claims:** `repository_owner_id` and `repository_id` set to the numeric IDs of your test repository's owner and repository, and `job_workflow_ref` set to this workflow file at the branch you'll run from: `<owner>/<repo>/.github/workflows/wif-test.yml@refs/heads/main`. All three are required and must match exactly. You can also pin `ref` to narrow it further.
 
-To find the repository ID, run `gh api repos/<owner>/<repo> --jq .id`. Use `repository_id` rather than the repository name, because the name can be renamed or reused.
+To find the IDs, run `gh api repos/<owner>/<repo> --jq '.owner.id, .id'`. Use the numeric IDs rather than names, because names can be renamed or reused. Pinning `job_workflow_ref` means no other workflow in the repository can get a token for the application.
 
 ## 4. Run the workflow
 
-Go to **Actions → WorkOS WIF test → Run workflow** and pick the branch named in the trust rule's `ref` claim.
+Go to **Actions → WorkOS WIF test → Run workflow** and pick the branch named in the trust rule's `job_workflow_ref` (the part after `@`).
 
 The `cli` job takes an optional `cli_ref` input:
 
@@ -75,9 +74,9 @@ Both new organizations show up in the WorkOS dashboard for that environment. Del
 | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `No OIDC token available` / CLI `wif_id_token_unavailable`      | Add `permissions: id-token: write` to the workflow or job.                                                                                                                                                                               |
 | CLI `wif_token_url_missing`                                     | Set the `WORKOS_WIF_TOKEN_URL` variable. There is no default until the server side ships.                                                                                                                                                |
-| `invalid_grant`                                                 | The trust rule didn't match: check the issuer, the `repository_id` value, and that the run's `ref` (branch) matches the rule. The GitHub token may also have expired.                                                                    |
+| `invalid_grant`                                                 | The trust rule didn't match: check the `repository_owner_id` and `repository_id` values, and that `job_workflow_ref` names this workflow file at the branch you ran from. The GitHub token may also have expired.                        |
 | `invalid_client`                                                | `WORKOS_CLIENT_ID` isn't the M2M application with the trust rule, or that application is in another environment.                                                                                                                         |
-| `invalid_target`                                                | Resource or audience mismatch. The trust rule's audience must be `https://api.workos.com`, the same as `WORKOS_WIF_AUDIENCE`.                                                                                                            |
+| `invalid_target`                                                | The resource is not one this token endpoint issues tokens for. Check that `WORKOS_WIF_TOKEN_URL` is the endpoint for the WorkOS API.                                                                                                     |
 | `invalid_scope`                                                 | `WORKOS_WIF_SCOPE` asks for a scope the application isn't allowed. Fix or unset it.                                                                                                                                                      |
 | `invalid_request`                                               | Malformed request, often a `WORKOS_WIF_TOKEN_URL` that isn't the `/oauth2/token` endpoint.                                                                                                                                               |
 | Token exchange fails with HTTP 404, or the response is not JSON | `WORKOS_WIF_TOKEN_URL` is wrong, or the `management-api-oauth` flag is off for the environment.                                                                                                                                          |

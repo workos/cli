@@ -225,24 +225,24 @@ describe('workload identity federation (wif)', () => {
   });
 
   describe('GitHub OIDC token request', () => {
-    it('requests the default audience with the Actions request token', async () => {
+    it("requests the client's audience with the Actions request token", async () => {
       await getWifAccessToken();
 
       const [call] = githubCalls();
       const url = new URL(call!.url);
       expect(url.origin + url.pathname).toBe('https://pipelines.actions.githubusercontent.com/abc123/idtoken');
       expect(url.searchParams.get('api-version')).toBe('2.0');
-      expect(url.searchParams.get('audience')).toBe('https://api.workos.com');
+      expect(url.searchParams.get('audience')).toBe('urn:workos:client:client_m2m_123');
       expect(call!.init?.method).toBe('GET');
       expect(headersOf(call!).get('authorization')).toBe(`Bearer ${REQUEST_TOKEN}`);
     });
 
-    it('WORKOS_WIF_AUDIENCE overrides the audience, URL-encoded as a proper parameter', async () => {
-      process.env.WORKOS_WIF_AUDIENCE = 'https://custom.example.com/aud?x=1&y=2';
+    it('ignores a leftover WORKOS_WIF_AUDIENCE, since WorkOS accepts only the client audience', async () => {
+      process.env.WORKOS_WIF_AUDIENCE = 'https://api.workos.com';
       await getWifAccessToken();
 
       const url = new URL(githubCalls()[0]!.url);
-      expect(url.searchParams.get('audience')).toBe('https://custom.example.com/aud?x=1&y=2');
+      expect(url.searchParams.get('audience')).toBe('urn:workos:client:client_m2m_123');
       expect(url.searchParams.get('api-version')).toBe('2.0');
       expect(url.searchParams.getAll('audience')).toHaveLength(1);
     });
@@ -470,7 +470,7 @@ describe('workload identity federation (wif)', () => {
 
     it.each([
       ['invalid_grant', 'trust rules'],
-      ['invalid_target', 'audience'],
+      ['invalid_target', 'WORKOS_WIF_TOKEN_URL'],
       ['invalid_client', 'WORKOS_CLIENT_ID'],
       ['invalid_scope', 'WORKOS_WIF_SCOPE'],
       ['invalid_request', '/oauth2/token'],

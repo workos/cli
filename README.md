@@ -315,7 +315,7 @@ The remaining commands (`connection`, `directory`, `audit-log`, `api-key`, `vaul
 
 > Preview: the WorkOS server side is still being built (behind the `management-api-oauth` flag) and has no production endpoint yet.
 
-In a GitHub Actions job with `permissions: id-token: write`, `WORKOS_CLIENT_ID` set to an M2M application's client ID, and no `WORKOS_API_KEY`, the REST commands above (plus `seed`, `setup-org`, `onboard-user`, `debug-sso`, `debug-sync`) exchange the job's GitHub OIDC token at `WORKOS_WIF_TOKEN_URL` for a short-lived WorkOS access token. The token is held in memory only and refreshed before it expires. `verify-login` refuses WIF tokens because it can't confirm the environment isn't production, and `migrations` ignores WIF. See [`examples/wif-github-actions`](examples/wif-github-actions/) for a workflow and setup guide.
+In a GitHub Actions job with `permissions: id-token: write`, `WORKOS_CLIENT_ID` set to an M2M application's client ID, and no `WORKOS_API_KEY`, the REST commands above (plus `seed`, `setup-org`, `onboard-user`, `debug-sso`, `debug-sync`) exchange the job's GitHub OIDC token at `WORKOS_WIF_TOKEN_URL` for a short-lived WorkOS access token. The CLI requests that GitHub token for the audience `urn:workos:client:<WORKOS_CLIENT_ID>`, which WorkOS derives from the client ID, so there is no audience to configure. The token is held in memory only and refreshed before it expires. `verify-login` refuses WIF tokens because it can't confirm the environment isn't production, and `migrations` ignores WIF. See [`examples/wif-github-actions`](examples/wif-github-actions/) for a workflow and setup guide.
 
 #### organization
 
@@ -694,7 +694,6 @@ workos install --api-key sk_test_xxx --client-id client_xxx 2>/dev/null
 | `WORKOS_API_KEY`         | API key for `workos api`, the still-REST commands (connection, directory, audit-log, api-key, vault), and workflow/debug commands. Resource commands use the `workos auth login` session instead |
 | `WORKOS_CLIENT_ID`       | In GitHub Actions with no API key: the M2M application's client ID, which turns on workload identity federation for the REST commands                                                            |
 | `WORKOS_WIF_TOKEN_URL`   | Workload identity federation token endpoint (`https://<your AuthKit domain>/oauth2/token`). Required for WIF; no default until the server side ships                                             |
-| `WORKOS_WIF_AUDIENCE`    | Audience requested for the GitHub OIDC token (default `https://api.workos.com`); must match the M2M application's trust rule                                                                     |
 | `WORKOS_WIF_SCOPE`       | Optional `scope` sent with the WIF token exchange                                                                                                                                                |
 | `WORKOS_ENVIRONMENT_ID`  | Sent as `x-url-environment-id` with WIF access tokens; machine tokens need it                                                                                                                    |
 | `WORKOS_API_URL`         | Override the API base URL for all CLI commands (e.g. a local API)                                                                                                                                |

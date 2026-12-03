@@ -23,7 +23,8 @@
 import { exitWithError } from '../utils/output.js';
 import { redactRegisteredSecrets, registerSecret } from '../utils/redact.js';
 
-export const WIF_DEFAULT_AUDIENCE = 'https://api.workos.com';
+/** The audience WorkOS accepts for a client's workload tokens; the server derives it from the client ID. */
+export const wifAudience = (clientId: string): string => `urn:workos:client:${clientId}`;
 export const WIF_RESOURCE = 'https://api.workos.com';
 export const WIF_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
 export const ENVIRONMENT_ID_HEADER = 'x-url-environment-id';
@@ -51,8 +52,8 @@ const ID_TOKEN_PERMISSION_HINT =
 /** OAuth errors the token endpoint returns, with a one-line hint each. Exit code: `wif_<error>`. */
 const OAUTH_ERROR_HINTS: Record<string, string> = {
   invalid_grant:
-    "The M2M application's trust rules didn't match this repository or ref, or the GitHub OIDC token expired.",
-  invalid_target: `The resource or audience is wrong: the trust rule's audience must match WORKOS_WIF_AUDIENCE (default ${WIF_DEFAULT_AUDIENCE}).`,
+    "The M2M application's trust rules didn't match this repository, workflow file or ref, or the GitHub OIDC token expired.",
+  invalid_target: `The resource is not one this token endpoint issues tokens for. Check that WORKOS_WIF_TOKEN_URL is the endpoint for the WorkOS API (the CLI asks for ${WIF_RESOURCE}).`,
   invalid_client: 'Check that WORKOS_CLIENT_ID is the client ID of the M2M application that has the GitHub trust rule.',
   invalid_scope:
     'WORKOS_WIF_SCOPE asked for a scope the M2M application is not allowed. Fix or unset WORKOS_WIF_SCOPE.',
@@ -291,7 +292,7 @@ async function requestGitHubIdToken(audience: string): Promise<string> {
 async function exchangeForAccessToken(): Promise<CachedToken> {
   // Fail on configuration before any network call.
   const tokenUrl = resolveTokenUrl();
-  const audience = process.env.WORKOS_WIF_AUDIENCE || WIF_DEFAULT_AUDIENCE;
+  const audience = wifAudience(process.env.WORKOS_CLIENT_ID ?? '');
   const assertion = await requestGitHubIdToken(audience);
 
   const form = new URLSearchParams({
