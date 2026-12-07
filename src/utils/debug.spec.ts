@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -147,6 +147,37 @@ describe('debug logging', () => {
 
     const { getLogFilePath } = await import('./debug.js');
     expect(getLogFilePath()).toBeNull();
+  });
+
+  it('redacts secrets passed as strings, including stringified agent messages', async () => {
+    const { initLogFile, getLogFilePath, logInfo } = await import('./debug.js');
+    const apiKey = 'sk_test_abcdefghijklmnop';
+    const cookiePassword = '0123456789abcdef0123456789abcdef';
+    const sdkMessage = {
+      type: 'user',
+      message: {
+        content: [
+          { type: 'tool_result', content: `WORKOS_API_KEY=${apiKey}\nWORKOS_COOKIE_PASSWORD=${cookiePassword}\n` },
+        ],
+      },
+    };
+
+    initLogFile();
+    logInfo(`Key in a plain string: ${apiKey}`);
+    logInfo('SDK Message: user', JSON.stringify(sdkMessage, null, 2));
+
+    const content = readFileSync(getLogFilePath()!, 'utf-8');
+    expect(content).not.toContain(apiKey);
+    expect(content).not.toContain(cookiePassword);
+    expect(content).toContain('WORKOS_API_KEY=[REDACTED]');
+  });
+
+  it('creates the log file readable only by its owner', async () => {
+    const { initLogFile, getLogFilePath } = await import('./debug.js');
+
+    initLogFile();
+
+    expect(statSync(getLogFilePath()!).mode & 0o777).toBe(0o600);
   });
 
   it('keeps concurrent scoped runs in separate log files', async () => {
