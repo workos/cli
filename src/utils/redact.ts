@@ -41,19 +41,31 @@ const SECRET_ENV_NAMES = ['WORKOS_API_KEY', 'WORKOS_COOKIE_PASSWORD', 'WORKOS_CL
 // No leading word boundary: in JSON-escaped text a name follows `\n` or `\t`, so the
 // escape's letter sits right before it. A longer name ending in one of these is also a secret.
 //
-// Groups: 1 name, 2 separator (both kept), 3 opening quote. A quoted value runs to the
-// matching closing quote, so commas and spaces inside it are covered; the quote may carry
-// any number of escaping backslashes (`"`, `\"`, `\\\"`). An unquoted value runs to
-// whitespace, a quote or a backslash (the start of an escape like `\n`), so punctuation is
-// covered but `KEY=a OTHER="b"` stays two assignments. An unterminated quoted value falls
-// back to the unquoted form. No value may run into another secret's name, so a later
-// assignment on the same line is always matched on its own.
+// When unsure, this masks too much rather than too little.
+//
+// Groups: 1 name, 2 separator (both kept), 3 opening quote.
+// - A quoted value runs to its matching closing quote, which may carry any number of
+//   escaping backslashes (`"`, `\"`, `\\\"`), so spaces and punctuation inside it are covered.
+// - An unquoted value runs to the end of the line, like the CLI's env parser, which keeps
+//   internal spaces and quotes. In JSON-escaped text the line ends at an escaped newline
+//   (`\n`, `\\n`). Trailing spaces before the next assignment are left in place.
+// - Either kind stops early only before another secret *assignment* (a name followed by
+//   `=` or `:`), which then gets its own match. A name that is merely part of a value, as in
+//   `"WORKOS_API_KEY_0123"`, does not stop it.
+// - A quoted value must end at its closing quote (followed by whitespace, punctuation or the
+//   end of the text). `"abc"def` or an unterminated quote falls back to the unquoted form.
 const SECRET_NAME = `(?:${SECRET_ENV_NAMES.join('|')})`;
-const NOT_A_SECRET_NAME = `(?!${SECRET_NAME})`;
+const SEPARATOR = `\\\\*["']?[ \\t]*[=:]`;
+const NOT_AN_ASSIGNMENT = `(?!${SECRET_NAME}${SEPARATOR})`;
+const LINE_END = `(?:[\\r\\n]|\\\\+[nr]|$)`;
 const SECRET_ENV_ASSIGNMENT = new RegExp(
   `(${SECRET_NAME})` +
-    `(\\\\*["']?[ \\t]*[=:][ \\t]*)` +
-    `(?:(\\\\*["'])(?:${NOT_A_SECRET_NAME}[^\\r\\n])*?\\3|\\\\*["']?(?:${NOT_A_SECRET_NAME}[^\\s"\\\\])+)`,
+    `(${SEPARATOR}[ \\t]*)` +
+    `(?:` +
+    `(\\\\*["'])(?:${NOT_AN_ASSIGNMENT}[^\\r\\n])*?\\3(?=[\\s"'\\\\,;}\\]]|$)` +
+    `|` +
+    `(?:${NOT_AN_ASSIGNMENT}(?!\\\\+[nr])[^\\r\\n])+?(?=[ \\t]*(?:${SECRET_NAME}${SEPARATOR}|${LINE_END}))` +
+    `)`,
   'g',
 );
 

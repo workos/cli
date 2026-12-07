@@ -71,6 +71,14 @@ describe('redactSecretsInText', () => {
       ['unquoted with an apostrophe', `WORKOS_COOKIE_PASSWORD=it's${PASSWORD_PART}`],
       ['JSON pair with spaces', `{"WORKOS_COOKIE_PASSWORD": "a b,${PASSWORD_PART}"}`],
       ['unterminated quote', `WORKOS_COOKIE_PASSWORD="a${PASSWORD_PART}`],
+      ['unquoted with internal spaces', `WORKOS_COOKIE_PASSWORD=first ${PASSWORD_PART}`],
+      ['unquoted with several spaces', `WORKOS_COOKIE_PASSWORD=a b c ${PASSWORD_PART}`],
+      ['unquoted with a mid-value quote', `WORKOS_COOKIE_PASSWORD=ab"c ${PASSWORD_PART}`],
+      ['text after a closing quote', `WORKOS_COOKIE_PASSWORD="abc"${PASSWORD_PART}`],
+      ['quoted, starting with a secret name', `WORKOS_COOKIE_PASSWORD="WORKOS_API_KEY_${PASSWORD_PART}"`],
+      ['unquoted, starting with a secret name', `WORKOS_COOKIE_PASSWORD=WORKOS_API_KEY_${PASSWORD_PART}`],
+      ['quoted, with a secret name after a space', `WORKOS_COOKIE_PASSWORD="a WORKOS_CLAIM_TOKEN ${PASSWORD_PART}"`],
+      ['containing a full assignment', `WORKOS_COOKIE_PASSWORD="a WORKOS_API_KEY=${PASSWORD_PART}"`],
     ] as const;
 
     it.each(cases)('redacts a value %s', (_label, line) => {
@@ -125,6 +133,12 @@ describe('redactSecretsInText', () => {
           redactSecretsInText(`WORKOS_API_KEY=${API_KEY} WORKOS_COOKIE_PASSWORD="${COOKIE_PASSWORD}" npm run dev`),
         ).toBe('WORKOS_API_KEY=[REDACTED] WORKOS_COOKIE_PASSWORD="[REDACTED]" npm run dev');
       });
+    });
+
+    it('redacts the whole unquoted value, internal spaces included', () => {
+      expect(redactSecretsInText(`WORKOS_COOKIE_PASSWORD=first ${PASSWORD_PART}`)).toBe(
+        'WORKOS_COOKIE_PASSWORD=[REDACTED]',
+      );
     });
 
     it('keeps the quotes around a redacted value', () => {
