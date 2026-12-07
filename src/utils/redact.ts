@@ -43,13 +43,17 @@ const SECRET_ENV_NAMES = ['WORKOS_API_KEY', 'WORKOS_COOKIE_PASSWORD', 'WORKOS_CL
 //
 // Groups: 1 name, 2 separator (both kept), 3 opening quote. A quoted value runs to the
 // matching closing quote, so commas and spaces inside it are covered; the quote may carry
-// any number of escaping backslashes (`"`, `\"`, `\\\"`). An unquoted value runs to the end
-// of the line, a quote or a backslash (the start of an escape like `\n`). An unterminated
-// quoted value falls back to the unquoted form.
+// any number of escaping backslashes (`"`, `\"`, `\\\"`). An unquoted value runs to
+// whitespace, a quote or a backslash (the start of an escape like `\n`), so punctuation is
+// covered but `KEY=a OTHER="b"` stays two assignments. An unterminated quoted value falls
+// back to the unquoted form. No value may run into another secret's name, so a later
+// assignment on the same line is always matched on its own.
+const SECRET_NAME = `(?:${SECRET_ENV_NAMES.join('|')})`;
+const NOT_A_SECRET_NAME = `(?!${SECRET_NAME})`;
 const SECRET_ENV_ASSIGNMENT = new RegExp(
-  `(${SECRET_ENV_NAMES.join('|')})` +
+  `(${SECRET_NAME})` +
     `(\\\\*["']?[ \\t]*[=:][ \\t]*)` +
-    `(?:(\\\\*["'])[^\\r\\n]*?\\3|\\\\*["']?[^\\r\\n"\\\\]+)`,
+    `(?:(\\\\*["'])(?:${NOT_A_SECRET_NAME}[^\\r\\n])*?\\3|\\\\*["']?(?:${NOT_A_SECRET_NAME}[^\\s"\\\\])+)`,
   'g',
 );
 

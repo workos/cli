@@ -90,6 +90,43 @@ describe('redactSecretsInText', () => {
       }
     });
 
+    describe('several assignments on one line', () => {
+      const shared = [
+        [
+          'an unquoted key followed by a quoted password',
+          `WORKOS_API_KEY=${API_KEY} WORKOS_COOKIE_PASSWORD="${COOKIE_PASSWORD}" npm run dev`,
+        ],
+        [
+          'a quoted password followed by an unquoted key',
+          `WORKOS_COOKIE_PASSWORD="a, ${COOKIE_PASSWORD}" WORKOS_API_KEY=${API_KEY} npm run dev`,
+        ],
+        [
+          'an unterminated quote followed by a quoted password',
+          `WORKOS_CLAIM_TOKEN="${CLAIM_TOKEN} WORKOS_COOKIE_PASSWORD="${COOKIE_PASSWORD}"`,
+        ],
+        [
+          'unquoted values with no space between them',
+          `WORKOS_CLAIM_TOKEN=${CLAIM_TOKEN}WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}`,
+        ],
+      ] as const;
+
+      it.each(shared)('redacts %s', (_label, line) => {
+        const bashInput = JSON.stringify({ toolName: 'Bash', input: { command: line } });
+        for (const text of [line, bashInput]) {
+          const out = redactSecretsInText(text);
+          expect(out).not.toContain(API_KEY);
+          expect(out).not.toContain(COOKIE_PASSWORD);
+          expect(out).not.toContain(CLAIM_TOKEN);
+        }
+      });
+
+      it('leaves the rest of the command readable', () => {
+        expect(
+          redactSecretsInText(`WORKOS_API_KEY=${API_KEY} WORKOS_COOKIE_PASSWORD="${COOKIE_PASSWORD}" npm run dev`),
+        ).toBe('WORKOS_API_KEY=[REDACTED] WORKOS_COOKIE_PASSWORD="[REDACTED]" npm run dev');
+      });
+    });
+
     it('keeps the quotes around a redacted value', () => {
       expect(redactSecretsInText(`WORKOS_COOKIE_PASSWORD="a, b"`)).toBe('WORKOS_COOKIE_PASSWORD="[REDACTED]"');
       expect(redactSecretsInText(JSON.stringify(`WORKOS_COOKIE_PASSWORD="a, b"`))).toBe(
