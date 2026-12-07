@@ -172,7 +172,8 @@ describe('debug logging', () => {
     expect(content).toContain('WORKOS_API_KEY=[REDACTED]');
   });
 
-  it('creates the log file readable only by its owner', async () => {
+  // Windows doesn't report POSIX permission bits.
+  it.skipIf(process.platform === 'win32')('creates the log file readable only by its owner', async () => {
     const { initLogFile, getLogFilePath } = await import('./debug.js');
 
     initLogFile();

@@ -59,6 +59,45 @@ describe('redactSecretsInText', () => {
     expect(out).not.toContain(CLAIM_TOKEN);
   });
 
+  describe('values with punctuation and spaces', () => {
+    const PASSWORD_PART = 'secretpart0123456789';
+    const cases = [
+      ['double-quoted with a comma', `WORKOS_COOKIE_PASSWORD="first,${PASSWORD_PART}"`],
+      ['double-quoted with a leading comma', `WORKOS_COOKIE_PASSWORD=",${PASSWORD_PART}"`],
+      ['double-quoted with spaces', `WORKOS_COOKIE_PASSWORD="first second ${PASSWORD_PART}"`],
+      ['single-quoted with spaces and a comma', `WORKOS_COOKIE_PASSWORD='a b, ${PASSWORD_PART}'`],
+      ['unquoted with a leading comma', `WORKOS_COOKIE_PASSWORD=,${PASSWORD_PART}`],
+      ['unquoted with commas and braces', `WORKOS_COOKIE_PASSWORD=a,}b${PASSWORD_PART}`],
+      ['unquoted with an apostrophe', `WORKOS_COOKIE_PASSWORD=it's${PASSWORD_PART}`],
+      ['JSON pair with spaces', `{"WORKOS_COOKIE_PASSWORD": "a b,${PASSWORD_PART}"}`],
+      ['unterminated quote', `WORKOS_COOKIE_PASSWORD="a${PASSWORD_PART}`],
+    ] as const;
+
+    it.each(cases)('redacts a value %s', (_label, line) => {
+      expect(redactSecretsInText(line)).not.toContain(PASSWORD_PART);
+    });
+
+    it.each(cases)('redacts a value %s inside a stringified agent message', (_label, line) => {
+      const file = `${line}\nWORKOS_CLIENT_ID=client_123\n`;
+      const once = JSON.stringify({ content: file });
+      const twice = JSON.stringify({ content: once });
+
+      for (const text of [once, twice]) {
+        const out = redactSecretsInText(text);
+        expect(out).not.toContain(PASSWORD_PART);
+        // Redaction stops at the end of the value, so the next line stays readable.
+        expect(out).toContain('WORKOS_CLIENT_ID=client_123');
+      }
+    });
+
+    it('keeps the quotes around a redacted value', () => {
+      expect(redactSecretsInText(`WORKOS_COOKIE_PASSWORD="a, b"`)).toBe('WORKOS_COOKIE_PASSWORD="[REDACTED]"');
+      expect(redactSecretsInText(JSON.stringify(`WORKOS_COOKIE_PASSWORD="a, b"`))).toBe(
+        JSON.stringify('WORKOS_COOKIE_PASSWORD="[REDACTED]"'),
+      );
+    });
+  });
+
   it('masks a bare API key that follows a JSON escape', () => {
     const out = redactSecretsInText(JSON.stringify(`first line\n${API_KEY}`));
     expect(out).not.toContain(API_KEY);

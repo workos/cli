@@ -38,11 +38,18 @@ const SECRET_ENV_NAMES = ['WORKOS_API_KEY', 'WORKOS_COOKIE_PASSWORD', 'WORKOS_CL
 
 // `NAME=value`, `NAME: value` and `"NAME": "value"`, including the escaped quotes and
 // `\n` separators that appear when env file contents are embedded in a JSON string.
-// Group 1 is the name, group 2 the separator (kept), group 3 the value (redacted).
 // No leading word boundary: in JSON-escaped text a name follows `\n` or `\t`, so the
 // escape's letter sits right before it. A longer name ending in one of these is also a secret.
+//
+// Groups: 1 name, 2 separator (both kept), 3 opening quote. A quoted value runs to the
+// matching closing quote, so commas and spaces inside it are covered; the quote may carry
+// any number of escaping backslashes (`"`, `\"`, `\\\"`). An unquoted value runs to the end
+// of the line, a quote or a backslash (the start of an escape like `\n`). An unterminated
+// quoted value falls back to the unquoted form.
 const SECRET_ENV_ASSIGNMENT = new RegExp(
-  `(${SECRET_ENV_NAMES.join('|')})(\\\\?["']?[ \\t]*[=:][ \\t]*\\\\?["']?)([^\\s"'\\\\,}]+)`,
+  `(${SECRET_ENV_NAMES.join('|')})` +
+    `(\\\\*["']?[ \\t]*[=:][ \\t]*)` +
+    `(?:(\\\\*["'])[^\\r\\n]*?\\3|\\\\*["']?[^\\r\\n"\\\\]+)`,
   'g',
 );
 
@@ -56,6 +63,8 @@ const API_KEY_PATTERN = /(?:(?<=\\[nrt])|(?<![A-Za-z0-9]))sk_[A-Za-z0-9][A-Za-z0
  */
 export function redactSecretsInText(text: string): string {
   return text
-    .replace(SECRET_ENV_ASSIGNMENT, (_match, name: string, separator: string) => `${name}${separator}[REDACTED]`)
+    .replace(SECRET_ENV_ASSIGNMENT, (_match, name: string, separator: string, quote?: string) =>
+      quote ? `${name}${separator}${quote}[REDACTED]${quote}` : `${name}${separator}[REDACTED]`,
+    )
     .replace(API_KEY_PATTERN, (apiKey) => redactApiKey(apiKey));
 }
