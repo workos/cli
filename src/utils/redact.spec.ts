@@ -79,6 +79,16 @@ describe('redactSecretsInText', () => {
       ['unquoted, starting with a secret name', `WORKOS_COOKIE_PASSWORD=WORKOS_API_KEY_${PASSWORD_PART}`],
       ['quoted, with a secret name after a space', `WORKOS_COOKIE_PASSWORD="a WORKOS_CLAIM_TOKEN ${PASSWORD_PART}"`],
       ['containing a full assignment', `WORKOS_COOKIE_PASSWORD="a WORKOS_API_KEY=${PASSWORD_PART}"`],
+      // Escaped quotes inside a quoted value (`\"`, `\'`) do not close it.
+      ['with an escaped quote and a space', `WORKOS_COOKIE_PASSWORD="first\\" ${PASSWORD_PART}"`],
+      ['with an escaped quote and a comma', `WORKOS_COOKIE_PASSWORD="first\\",${PASSWORD_PART}"`],
+      ['with an escaped single quote and a space', `WORKOS_COOKIE_PASSWORD='first\\' ${PASSWORD_PART}'`],
+      // A literal backslash followed by `n` or `r` is part of the value, not a line break.
+      ['starting with a literal \\n', `WORKOS_COOKIE_PASSWORD=\\n${PASSWORD_PART}`],
+      ['starting with a literal \\r', `WORKOS_COOKIE_PASSWORD=\\r${PASSWORD_PART}`],
+      ['with a literal \\n in the middle', `WORKOS_COOKIE_PASSWORD=first\\n${PASSWORD_PART}`],
+      ['with a literal \\r in the middle', `WORKOS_COOKIE_PASSWORD=abc\\r${PASSWORD_PART}`],
+      ['quoted, with a literal \\n inside', `WORKOS_COOKIE_PASSWORD="first\\n${PASSWORD_PART}"`],
     ] as const;
 
     it.each(cases)('redacts a value %s', (_label, line) => {

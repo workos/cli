@@ -43,12 +43,17 @@ const SECRET_ENV_NAMES = ['WORKOS_API_KEY', 'WORKOS_COOKIE_PASSWORD', 'WORKOS_CL
 //
 // When unsure, this masks too much rather than too little.
 //
-// Groups: 1 name, 2 separator (both kept), 3 opening quote.
+// Groups: 1 name, 2 separator (both kept), 3 opening quote's escaping backslashes, 4 quote.
 // - A quoted value runs to its matching closing quote, which may carry any number of
 //   escaping backslashes (`"`, `\"`, `\\\"`), so spaces and punctuation inside it are covered.
+//   The closing quote must have exactly as many backslashes as the opening one: a quote
+//   escaped inside the value (`"a\" b"`) has more, so it does not end the value.
 // - An unquoted value runs to the end of the line, like the CLI's env parser, which keeps
 //   internal spaces and quotes. In JSON-escaped text the line ends at an escaped newline
-//   (`\n`, `\\n`). Trailing spaces before the next assignment are left in place.
+//   (`\n`, `\\n`), but only one followed by what looks like the next line (an assignment,
+//   the end of the JSON string or of the text). Otherwise `\n` or `\r` may be a literal
+//   backslash in the value, so it stays masked. Trailing spaces before the next assignment
+//   are left in place.
 // - Either kind stops early only before another secret *assignment* (a name followed by
 //   `=` or `:`), which then gets its own match. A name that is merely part of a value, as in
 //   `"WORKOS_API_KEY_0123"`, does not stop it.
@@ -57,14 +62,18 @@ const SECRET_ENV_NAMES = ['WORKOS_API_KEY', 'WORKOS_COOKIE_PASSWORD', 'WORKOS_CL
 const SECRET_NAME = `(?:${SECRET_ENV_NAMES.join('|')})`;
 const SEPARATOR = `\\\\*["']?[ \\t]*[=:]`;
 const NOT_AN_ASSIGNMENT = `(?!${SECRET_NAME}${SEPARATOR})`;
-const LINE_END = `(?:[\\r\\n]|\\\\+[nr]|$)`;
+// The start of an env line: an optional Read-tool line number (`12\t`), optional `export`,
+// then a variable name and `=` or `:`.
+const NEXT_LINE = `[ \\t]*(?:\\d+\\\\+t)?(?:export[ \\t]+)?[A-Za-z_][A-Za-z0-9_]*${SEPARATOR}`;
+const ESCAPED_LINE_END = `\\\\+[nr](?=(?:\\\\+[nr])*(?:${NEXT_LINE}|\\\\*"|$))`;
+const LINE_END = `(?:[\\r\\n]|${ESCAPED_LINE_END}|$)`;
 const SECRET_ENV_ASSIGNMENT = new RegExp(
   `(${SECRET_NAME})` +
     `(${SEPARATOR}[ \\t]*)` +
     `(?:` +
-    `(\\\\*["'])(?:${NOT_AN_ASSIGNMENT}[^\\r\\n])*?\\3(?=[\\s"'\\\\,;}\\]]|$)` +
+    `(\\\\*)(["'])(?:${NOT_AN_ASSIGNMENT}[^\\r\\n])*?(?<!\\\\)\\3\\4(?=[\\s"'\\\\,;}\\]]|$)` +
     `|` +
-    `(?:${NOT_AN_ASSIGNMENT}(?!\\\\+[nr])[^\\r\\n])+?(?=[ \\t]*(?:${SECRET_NAME}${SEPARATOR}|${LINE_END}))` +
+    `(?:${NOT_AN_ASSIGNMENT}[^\\r\\n])+?(?=[ \\t]*(?:${SECRET_NAME}${SEPARATOR}|${LINE_END}))` +
     `)`,
   'g',
 );
@@ -79,8 +88,8 @@ const API_KEY_PATTERN = /(?:(?<=\\[nrt])|(?<![A-Za-z0-9]))sk_[A-Za-z0-9][A-Za-z0
  */
 export function redactSecretsInText(text: string): string {
   return text
-    .replace(SECRET_ENV_ASSIGNMENT, (_match, name: string, separator: string, quote?: string) =>
-      quote ? `${name}${separator}${quote}[REDACTED]${quote}` : `${name}${separator}[REDACTED]`,
+    .replace(SECRET_ENV_ASSIGNMENT, (_match, name: string, separator: string, slashes?: string, quote?: string) =>
+      quote ? `${name}${separator}${slashes}${quote}[REDACTED]${slashes}${quote}` : `${name}${separator}[REDACTED]`,
     )
     .replace(API_KEY_PATTERN, (apiKey) => redactApiKey(apiKey));
 }
