@@ -3,10 +3,11 @@
  * Uses Claude Agent SDK directly with WorkOS MCP server
  */
 
-import { dirname, resolve } from 'path';
+import { basename, dirname, resolve } from 'path';
 import { getSkillsDir as getSkillsPackageDir } from './skills-assets.js';
 import { ensureClaudeCodeExecutable } from './agent-sdk-assets.js';
 import { debug, logInfo, logWarn, logError, initLogFile, getLogFilePath } from '../utils/debug.js';
+import { registerSecretsFromEnv, registerSecretsFromEnvFile, registerSecretsFromEnvFiles } from '../utils/redact.js';
 import type { InstallerOptions } from '../utils/types.js';
 import { analytics } from '../utils/analytics.js';
 import { INSTALLER_INTERACTION_EVENT_NAME } from './constants.js';
@@ -346,6 +347,21 @@ function matchesAllowedPrefix(command: string): boolean {
     LINTING_TOOLS.some((tool) => scriptPart.startsWith(tool)) ||
     (TOOL_SAFE_ARGS[parts[0]] ?? []).some((arg) => parts.slice(1).join(' ').startsWith(arg))
   );
+}
+
+/**
+ * Record the WorkOS secrets in an env file that a tool call reads or writes (Read, Edit,
+ * Write), before the call or its result is logged. Covers env files outside the
+ * project root, such as an app's `.env.local` in a monorepo.
+ */
+export function registerEnvSecretsFromToolInput(input: unknown, workingDirectory: string): void {
+  if (typeof input !== 'object' || input === null) return;
+  const { file_path: filePath, content, new_string: newString } = input as Record<string, unknown>;
+  if (typeof filePath !== 'string' || !basename(filePath).startsWith('.env')) return;
+  registerSecretsFromEnvFile(resolve(workingDirectory, filePath));
+  for (const text of [content, newString]) {
+    if (typeof text === 'string') registerSecretsFromEnv(text);
+  }
 }
 
 /**
@@ -793,6 +809,9 @@ export async function runAgent(
     const pluginPath = dirname(getSkillsPackageDir());
     logInfo('Loading plugin from:', pluginPath);
 
+    // Record the env secrets the agent may read, so they're redacted from the log.
+    registerSecretsFromEnvFiles(agentConfig.workingDirectory);
+
     const response = query({
       prompt: createPromptStream(),
       options: {
@@ -801,12 +820,16 @@ export async function runAgent(
         permissionMode: 'acceptEdits',
         env: agentConfig.sdkEnv,
         canUseTool: (toolName, input) => {
+          registerEnvSecretsFromToolInput(input, agentConfig.workingDirectory);
           logInfo('canUseTool called:', { toolName, input });
           const result = installerCanUseTool(toolName, input, agentConfig.workingDirectory);
           logInfo('canUseTool result:', result);
           return Promise.resolve(result);
         },
         tools: { type: 'preset', preset: 'claude_code' },
+        // Don't save transcripts to ~/.claude/projects/: they hold every tool result, including
+        // env file contents, unredacted. The installer never resumes a session.
+        persistSession: false,
         // Without this the SDK sends an empty system prompt, so the agent never gets
         // Claude Code's tool guidance (Read/Grep over cat/grep) or our installer rules.
         systemPrompt: {
@@ -944,6 +967,11 @@ function handleSDKMessage(
   collectedText: string[],
   emitter?: InstallerEventEmitter,
 ): string | undefined {
+  if (message.type === 'assistant' && Array.isArray(message.message?.content)) {
+    for (const block of message.message.content) {
+      if (block.type === 'tool_use') registerEnvSecretsFromToolInput(block.input, options.installDir);
+    }
+  }
   logInfo(`SDK Message: ${message.type}`, JSON.stringify(message, null, 2));
 
   switch (message.type) {

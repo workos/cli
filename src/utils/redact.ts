@@ -2,6 +2,53 @@
  * Redact sensitive values from logs
  */
 
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
+import { parseEnvFile } from './env-parser.js';
+
+/**
+ * Exact secret values registered at runtime that have no recognizable prefix, such as
+ * the cookie password and claim token in the project's env files. In memory only.
+ *
+ * Matching exact values, rather than guessing where a `NAME=value` ends, keeps the
+ * whole value hidden whatever it contains and leaves the text around it readable.
+ */
+const registeredSecrets = new Set<string>();
+/** The registered forms, longest first, so a value that contains another is replaced whole. */
+let replacementOrder: string[] = [];
+
+/** A value as it appears inside a JSON string, such as a stringified agent message. */
+const jsonEscape = (value: string): string => JSON.stringify(value).slice(1, -1);
+
+/**
+ * Register a secret value so the redaction helpers strip it wherever it appears.
+ * A value in matching outer quotes is recorded without them (it always appears inside
+ * the quoted form), so the quotes stay in the log. Also records the JSON-escaped forms
+ * the value takes when a log line embeds it in a stringified message once or twice.
+ */
+export function registerSecret(value: string | undefined): void {
+  const v = value && (/^(["'`])([\s\S]*)\1$/.exec(value)?.[2] ?? value);
+  if (!v || v.length < 8) return;
+  const once = jsonEscape(v);
+  for (const form of [v, once, jsonEscape(once)]) registeredSecrets.add(form);
+  replacementOrder = [...registeredSecrets].sort((a, b) => b.length - a.length);
+}
+
+/** Test-only: forget every registered secret, so each test starts from a known state. */
+export function resetRegisteredSecretsForTests(): void {
+  registeredSecrets.clear();
+  replacementOrder = [];
+}
+
+/** Replace every registered secret value in `text` with `[REDACTED]`. */
+export function redactRegisteredSecrets(text: string): string {
+  let redacted = text;
+  for (const secret of replacementOrder) {
+    redacted = redacted.replaceAll(secret, '[REDACTED]');
+  }
+  return redacted;
+}
+
 export function redactApiKey(apiKey: string): string {
   if (!apiKey || apiKey.length < 12) return '[REDACTED]';
 
@@ -36,47 +83,40 @@ export function redactCredentials(obj: any): any {
 /** Env vars whose values are secrets. WORKOS_CLIENT_ID is public and stays visible. */
 const SECRET_ENV_NAMES = ['WORKOS_API_KEY', 'WORKOS_COOKIE_PASSWORD', 'WORKOS_CLAIM_TOKEN'];
 
-// `NAME=value`, `NAME: value` and `"NAME": "value"`, including the escaped quotes and
-// `\n` separators that appear when env file contents are embedded in a JSON string.
-// No leading word boundary: in JSON-escaped text a name follows `\n` or `\t`, so the
-// escape's letter sits right before it. A longer name ending in one of these is also a secret.
-//
-// When unsure, this masks too much rather than too little.
-//
-// Groups: 1 name, 2 separator (both kept), 3 opening quote's escaping backslashes, 4 quote.
-// - A quoted value runs to its matching closing quote, which may carry any number of
-//   escaping backslashes (`"`, `\"`, `\\\"`), so spaces and punctuation inside it are covered.
-//   The closing quote must have exactly as many backslashes as the opening one: a quote
-//   escaped inside the value (`"a\" b"`) has more, so it does not end the value.
-// - An unquoted value runs to the end of the line, like the CLI's env parser, which keeps
-//   internal spaces and quotes. In JSON-escaped text the line ends at an escaped newline
-//   (`\n`, `\\n`), but only one followed by what looks like the next line (an assignment,
-//   the end of the JSON string or of the text). Otherwise `\n` or `\r` may be a literal
-//   backslash in the value, so it stays masked. Trailing spaces before the next assignment
-//   are left in place.
-// - Either kind stops early only before another secret *assignment* (a name followed by
-//   `=` or `:`), which then gets its own match. A name that is merely part of a value, as in
-//   `"WORKOS_API_KEY_0123"`, does not stop it.
-// - A quoted value must end at its closing quote (followed by whitespace, punctuation or the
-//   end of the text). `"abc"def` or an unterminated quote falls back to the unquoted form.
-const SECRET_NAME = `(?:${SECRET_ENV_NAMES.join('|')})`;
-const SEPARATOR = `\\\\*["']?[ \\t]*[=:]`;
-const NOT_AN_ASSIGNMENT = `(?!${SECRET_NAME}${SEPARATOR})`;
-// The start of an env line: an optional Read-tool line number (`12\t`), optional `export`,
-// then a variable name and `=` or `:`.
-const NEXT_LINE = `[ \\t]*(?:\\d+\\\\+t)?(?:export[ \\t]+)?[A-Za-z_][A-Za-z0-9_]*${SEPARATOR}`;
-const ESCAPED_LINE_END = `\\\\+[nr](?=(?:\\\\+[nr])*(?:${NEXT_LINE}|\\\\*"|$))`;
-const LINE_END = `(?:[\\r\\n]|${ESCAPED_LINE_END}|$)`;
-const SECRET_ENV_ASSIGNMENT = new RegExp(
-  `(${SECRET_NAME})` +
-    `(${SEPARATOR}[ \\t]*)` +
-    `(?:` +
-    `(\\\\*)(["'])(?:${NOT_AN_ASSIGNMENT}[^\\r\\n])*?(?<!\\\\)\\3\\4(?=[\\s"'\\\\,;}\\]]|$)` +
-    `|` +
-    `(?:${NOT_AN_ASSIGNMENT}[^\\r\\n])+?(?=[ \\t]*(?:${SECRET_NAME}${SEPARATOR}|${LINE_END}))` +
-    `)`,
-  'g',
-);
+/**
+ * Record the values of the secret env vars in env file text, such as a whole `.env.local`
+ * or the text the agent writes into one. Accepts `export NAME=value` lines too.
+ */
+export function registerSecretsFromEnv(content: string): void {
+  for (const [rawName, rawValue] of Object.entries(parseEnvFile(content))) {
+    const name = rawName.replace(/^export\s+/, '').trim();
+    if (!SECRET_ENV_NAMES.includes(name)) continue;
+    const value = rawValue.trim();
+    registerSecret(value);
+    // An unquoted value with an inline comment (`value # note`): env loaders drop the comment.
+    registerSecret(/^[^"'`].*?\s#/.test(value) ? value.replace(/\s+#.*$/, '') : undefined);
+  }
+}
+
+/** Record the secret env values in one env file. A missing or unreadable file is skipped. */
+export function registerSecretsFromEnvFile(path: string): void {
+  try {
+    registerSecretsFromEnv(readFileSync(path, 'utf-8'));
+  } catch {
+    // Nothing to record
+  }
+}
+
+/** Record the secret env values in every `.env*` file directly inside `dir`. */
+export function registerSecretsFromEnvFiles(dir: string): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir).filter((name) => name.startsWith('.env'));
+  } catch {
+    return;
+  }
+  for (const name of entries) registerSecretsFromEnvFile(join(dir, name));
+}
 
 // Start of text, a non-alphanumeric character, or a JSON escape such as `\n`, but not
 // mid-word (`task_...`).
@@ -84,12 +124,9 @@ const API_KEY_PATTERN = /(?:(?<=\\[nrt])|(?<![A-Za-z0-9]))sk_[A-Za-z0-9][A-Za-z0
 
 /**
  * Redact secrets from free text, such as a log line built from strings or from a
- * stringified agent message that contains env file contents.
+ * stringified agent message that contains env file contents. Replaces registered
+ * values exactly, then masks any other API key by its `sk_` prefix.
  */
 export function redactSecretsInText(text: string): string {
-  return text
-    .replace(SECRET_ENV_ASSIGNMENT, (_match, name: string, separator: string, slashes?: string, quote?: string) =>
-      quote ? `${name}${separator}${slashes}${quote}[REDACTED]${slashes}${quote}` : `${name}${separator}[REDACTED]`,
-    )
-    .replace(API_KEY_PATTERN, (apiKey) => redactApiKey(apiKey));
+  return redactRegisteredSecrets(text).replace(API_KEY_PATTERN, (apiKey) => redactApiKey(apiKey));
 }

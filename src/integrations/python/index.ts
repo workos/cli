@@ -7,6 +7,7 @@ import { enableDebugLogs } from '../../utils/debug.js';
 import { analytics } from '../../utils/analytics.js';
 import { INSTALLER_INTERACTION_EVENT_NAME } from '../../lib/constants.js';
 import { parseEnvFile } from '../../utils/env-parser.js';
+import { registerSecretsFromEnv } from '../../utils/redact.js';
 import { getReference } from '../../lib/skills-assets.js';
 import { buildSignInSection } from '../../lib/sign-in-route.js';
 
@@ -86,6 +87,8 @@ function writeEnvFile(installDir: string, envVars: Record<string, string>): void
     .map(([key, value]) => `${key}=${value}`)
     .join('\n');
 
+  // Before the agent can read the file, so its secret values are redacted from the log.
+  registerSecretsFromEnv(content);
   writeFileSync(envPath, content + '\n');
 }
 

@@ -151,8 +151,11 @@ describe('debug logging', () => {
 
   it('redacts secrets passed as strings, including stringified agent messages', async () => {
     const { initLogFile, getLogFilePath, logInfo } = await import('./debug.js');
+    const { registerSecretsFromEnv } = await import('./redact.js');
     const apiKey = 'sk_test_abcdefghijklmnop';
     const cookiePassword = '0123456789abcdef0123456789abcdef';
+    // The installer records env values when it writes or finds the env file.
+    registerSecretsFromEnv(`WORKOS_COOKIE_PASSWORD=${cookiePassword}`);
     const sdkMessage = {
       type: 'user',
       message: {
@@ -169,7 +172,24 @@ describe('debug logging', () => {
     const content = readFileSync(getLogFilePath()!, 'utf-8');
     expect(content).not.toContain(apiKey);
     expect(content).not.toContain(cookiePassword);
-    expect(content).toContain('WORKOS_API_KEY=[REDACTED]');
+    expect(content).toContain('WORKOS_COOKIE_PASSWORD=[REDACTED]');
+  });
+
+  it('redacts debug() output printed to the terminal', async () => {
+    const { enableDebugLogs, debug } = await import('./debug.js');
+    const { registerSecretsFromEnv } = await import('./redact.js');
+    const ui = (await import('./ui.js')).default as unknown as { log: { info: ReturnType<typeof vi.fn> } };
+    const apiKey = 'sk_test_abcdefghijklmnop';
+    const cookiePassword = '0123456789abcdef0123456789abcdef';
+    registerSecretsFromEnv(`WORKOS_COOKIE_PASSWORD=${cookiePassword}`);
+
+    enableDebugLogs();
+    debug(`Allowing bash command: WORKOS_API_KEY=${apiKey} npm run dev`, { password: cookiePassword });
+
+    const printed = ui.log.info.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(printed).toContain('npm run dev');
+    expect(printed).not.toContain(apiKey);
+    expect(printed).not.toContain(cookiePassword);
   });
 
   // Windows doesn't report POSIX permission bits.

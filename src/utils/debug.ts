@@ -82,11 +82,16 @@ export function getLogFilePath(): string | null {
   return scopedLogPath.getStore() ?? sessionLogPath;
 }
 
-function writeLog(level: 'INFO' | 'WARN' | 'ERROR', emoji: string, args: unknown[]): string {
+/** Build a log line from `args` with secrets removed, for the log file and the terminal. */
+function formatRedacted(args: unknown[]): string {
   const redactedArgs = args.map((a) => (typeof a === 'object' && a !== null ? redactCredentials(a) : a));
   // Redact the finished line too: string arguments (including stringified agent
   // messages that carry .env file contents) never pass through redactCredentials.
-  const msg = redactSecretsInText(redactedArgs.map((a) => prepareMessage(a)).join(' '));
+  return redactSecretsInText(redactedArgs.map((a) => prepareMessage(a)).join(' '));
+}
+
+function writeLog(level: 'INFO' | 'WARN' | 'ERROR', emoji: string, args: unknown[]): string {
+  const msg = formatRedacted(args);
 
   // Write to console if debug enabled
   if (debugEnabled && !isJsonMode()) {
@@ -129,8 +134,7 @@ export function logError(...args: unknown[]): void {
 
 export function debug(...args: unknown[]): void {
   if (!isDebugEnabled()) return;
-  const msg = args.map((a) => prepareMessage(a)).join(' ');
-  ui.log.info(chalk.dim(msg));
+  ui.log.info(chalk.dim(formatRedacted(args)));
 }
 
 export function isDebugEnabled(): boolean {
