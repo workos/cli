@@ -4,7 +4,7 @@ import { dirname, join } from 'path';
 import { homedir } from 'os';
 import chalk from 'chalk';
 import { prepareMessage } from './logging.js';
-import { redactCredentials } from './redact.js';
+import { redactCredentials, redactSecretsInText } from './redact.js';
 import ui from './ui.js';
 import { isJsonMode } from './output.js';
 
@@ -20,6 +20,8 @@ export function runWithLogFile<T>(path: string, fn: () => T): T {
 
 const LOG_DIR = join(homedir(), '.workos', 'logs');
 const MAX_LOG_FILES = 10;
+/** Owner-only, like the project's .env.local. Applied when a log file is created. */
+const LOG_FILE_MODE = 0o600;
 
 function ensureLogDir(): string {
   if (!existsSync(LOG_DIR)) {
@@ -57,7 +59,7 @@ export function initLogFile(): void {
   if (scoped) {
     try {
       mkdirSync(dirname(scoped), { recursive: true });
-      appendFileSync(scoped, `WorkOS AuthKit Installer Run: ${new Date().toISOString()}\n`);
+      appendFileSync(scoped, `WorkOS AuthKit Installer Run: ${new Date().toISOString()}\n`, { mode: LOG_FILE_MODE });
     } catch {
       /* logging must never break the run */
     }
@@ -70,7 +72,7 @@ export function initLogFile(): void {
     sessionLogPath = join(dir, `workos-${timestamp}.log`);
 
     const header = `${'='.repeat(60)}\nWorkOS AuthKit Installer Run: ${new Date().toISOString()}\n${'='.repeat(60)}\n`;
-    appendFileSync(sessionLogPath, header);
+    appendFileSync(sessionLogPath, header, { mode: LOG_FILE_MODE });
   } catch {
     sessionLogPath = null;
   }
@@ -80,9 +82,16 @@ export function getLogFilePath(): string | null {
   return scopedLogPath.getStore() ?? sessionLogPath;
 }
 
-function writeLog(level: 'INFO' | 'WARN' | 'ERROR', emoji: string, args: unknown[]): string {
+/** Build a log line from `args` with secrets removed, for the log file and the terminal. */
+function formatRedacted(args: unknown[]): string {
   const redactedArgs = args.map((a) => (typeof a === 'object' && a !== null ? redactCredentials(a) : a));
-  const msg = redactedArgs.map((a) => prepareMessage(a)).join(' ');
+  // Redact the finished line too: string arguments (including stringified agent
+  // messages that carry .env file contents) never pass through redactCredentials.
+  return redactSecretsInText(redactedArgs.map((a) => prepareMessage(a)).join(' '));
+}
+
+function writeLog(level: 'INFO' | 'WARN' | 'ERROR', emoji: string, args: unknown[]): string {
+  const msg = formatRedacted(args);
 
   // Write to console if debug enabled
   if (debugEnabled && !isJsonMode()) {
@@ -125,8 +134,7 @@ export function logError(...args: unknown[]): void {
 
 export function debug(...args: unknown[]): void {
   if (!isDebugEnabled()) return;
-  const msg = args.map((a) => prepareMessage(a)).join(' ');
-  ui.log.info(chalk.dim(msg));
+  ui.log.info(chalk.dim(formatRedacted(args)));
 }
 
 export function isDebugEnabled(): boolean {
