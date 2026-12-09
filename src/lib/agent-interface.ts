@@ -351,8 +351,9 @@ function matchesAllowedPrefix(command: string): boolean {
 
 /**
  * Record the WorkOS secrets in an env file that a tool call reads or writes (Read, Edit,
- * Write), before the call or its result is logged. Covers env files outside the
- * project root, such as an app's `.env.local` in a monorepo.
+ * Write), before the call or its result is logged. The startup scan covers files that
+ * exist when the agent starts. This covers ones the agent creates or changes, and any the
+ * scan skipped.
  */
 export function registerEnvSecretsFromToolInput(input: unknown, workingDirectory: string): void {
   if (typeof input !== 'object' || input === null) return;
@@ -809,7 +810,7 @@ export async function runAgent(
     const pluginPath = dirname(getSkillsPackageDir());
     logInfo('Loading plugin from:', pluginPath);
 
-    // Record the env secrets the agent may read, so they're redacted from the log.
+    // Record the env secrets anywhere in the project, so whatever surfaces them is redacted.
     registerSecretsFromEnvFiles(agentConfig.workingDirectory);
 
     const response = query({

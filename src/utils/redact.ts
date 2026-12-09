@@ -2,9 +2,8 @@
  * Redact sensitive values from logs
  */
 
-import { readdirSync, readFileSync } from 'fs';
+import { readdirSync, readFileSync, type Dirent } from 'fs';
 import { join } from 'path';
-import { parseEnvFile } from './env-parser.js';
 
 /**
  * Exact secret values registered at runtime that have no recognizable prefix, such as
@@ -83,15 +82,19 @@ export function redactCredentials(obj: any): any {
 /** Env vars whose values are secrets. WORKOS_CLIENT_ID is public and stays visible. */
 const SECRET_ENV_NAMES = ['WORKOS_API_KEY', 'WORKOS_COOKIE_PASSWORD', 'WORKOS_CLAIM_TOKEN'];
 
+/** `NAME=value` with optional indentation and `export `. Group 1 name, group 2 value. */
+const ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/;
+
 /**
  * Record the values of the secret env vars in env file text, such as a whole `.env.local`
- * or the text the agent writes into one. Accepts `export NAME=value` lines too.
+ * or the text the agent writes into one. Every assignment is recorded, not only the last
+ * one for a name, since the file and the log keep earlier lines too.
  */
 export function registerSecretsFromEnv(content: string): void {
-  for (const [rawName, rawValue] of Object.entries(parseEnvFile(content))) {
-    const name = rawName.replace(/^export\s+/, '').trim();
-    if (!SECRET_ENV_NAMES.includes(name)) continue;
-    const value = rawValue.trim();
+  for (const line of content.split(/\r?\n/)) {
+    const match = ENV_LINE.exec(line);
+    if (!match || !SECRET_ENV_NAMES.includes(match[1])) continue;
+    const value = match[2].trim();
     registerSecret(value);
     // An unquoted value with an inline comment (`value # note`): env loaders drop the comment.
     registerSecret(/^[^"'`].*?\s#/.test(value) ? value.replace(/\s+#.*$/, '') : undefined);
@@ -107,15 +110,47 @@ export function registerSecretsFromEnvFile(path: string): void {
   }
 }
 
-/** Record the secret env values in every `.env*` file directly inside `dir`. */
-export function registerSecretsFromEnvFiles(dir: string): void {
-  let entries: string[];
-  try {
-    entries = readdirSync(dir).filter((name) => name.startsWith('.env'));
-  } catch {
-    return;
-  }
-  for (const name of entries) registerSecretsFromEnvFile(join(dir, name));
+/** Dependency, VCS and build output folders: not where a project keeps its env files. */
+const SKIPPED_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.turbo',
+  '.venv',
+  'venv',
+  '__pycache__',
+  'vendor',
+  'target',
+  'dist',
+  'build',
+  'out',
+  'coverage',
+]);
+
+/**
+ * Record the secret env values in every `.env*` file under `root`, such as an app's
+ * `.env.local` in a monorepo. The agent can surface any of them, through Read or a
+ * Grep result, so they're recorded before the agent starts. Symlinks aren't followed.
+ */
+export function registerSecretsFromEnvFiles(root: string, maxDepth = 6): void {
+  const walk = (dir: string, depth: number): void => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.startsWith('.env')) {
+        registerSecretsFromEnvFile(join(dir, entry.name));
+      } else if (entry.isDirectory() && depth < maxDepth && !SKIPPED_DIRS.has(entry.name)) {
+        walk(join(dir, entry.name), depth + 1);
+      }
+    }
+  };
+  walk(root, 0);
 }
 
 // Start of text, a non-alphanumeric character, or a JSON escape such as `\n`, but not

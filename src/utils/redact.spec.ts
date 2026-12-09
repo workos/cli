@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -135,6 +135,36 @@ describe('redactSecretsInText', () => {
     it('records a value without its inline comment', () => {
       registerSecretsFromEnv(`WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD} # rotate yearly`);
       expect(redactSecretsInText(`using ${COOKIE_PASSWORD}`)).toBe('using [REDACTED]');
+    });
+
+    it('records every assignment when a name repeats, not only the last', () => {
+      const first = 'first_password_0123456789abcdef';
+      const second = 'second_password_0123456789abcdef';
+      registerSecretsFromEnv(`WORKOS_COOKIE_PASSWORD=${first}\nWORKOS_COOKIE_PASSWORD=${second}`);
+      expect(redactSecretsInText(`${first} ${second}`)).toBe('[REDACTED] [REDACTED]');
+    });
+
+    it('records indented and spaced assignments', () => {
+      registerSecretsFromEnv(`  export WORKOS_COOKIE_PASSWORD = ${COOKIE_PASSWORD}`);
+      expect(redactSecretsInText(COOKIE_PASSWORD)).toBe('[REDACTED]');
+    });
+
+    it('records nested .env files, so a Grep result that shows one is redacted', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'workos-redact-'));
+      try {
+        mkdirSync(join(dir, 'apps', 'web'), { recursive: true });
+        mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true });
+        writeFileSync(join(dir, 'apps', 'web', '.env.local'), `WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}\n`);
+        writeFileSync(join(dir, 'node_modules', 'pkg', '.env'), `WORKOS_CLAIM_TOKEN=${CLAIM_TOKEN}\n`);
+        registerSecretsFromEnvFiles(dir);
+
+        const grepResult = `apps/web/.env.local:1:WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}`;
+        for (const text of serializations(grepResult)) expect(redactSecretsInText(text)).not.toContain(COOKIE_PASSWORD);
+        // Dependency folders are skipped.
+        expect(redactSecretsInText(CLAIM_TOKEN)).toBe(CLAIM_TOKEN);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     it('records the values in every .env file in a directory', () => {
