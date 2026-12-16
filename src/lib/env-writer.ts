@@ -3,6 +3,7 @@ import { basename, join } from 'path';
 import { lstat, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import type { ConfigurationCredentials } from './configuration-recovery.js';
 import { parseEnvFile } from '../utils/env-parser.js';
+import { registerSecretsFromEnv } from '../utils/redact.js';
 
 const ENV_LOCAL_COVERING_PATTERNS = ['.env.local', '.env*.local', '.env*'];
 const ENV_COVERING_PATTERNS = ['.env', '.env*'];
@@ -189,7 +190,10 @@ export function writeEnvLocal(installDir: string, envVars: Partial<EnvVars>): vo
 
   ensureGitignore(installDir, '.env.local', ENV_LOCAL_COVERING_PATTERNS);
 
-  writeSecretFile(envPath, upsertEnvLines(existingContent, vars), envExisted);
+  const contents = upsertEnvLines(existingContent, vars);
+  // Before the agent can read the file, so its secret values are redacted from the log.
+  registerSecretsFromEnv(contents);
+  writeSecretFile(envPath, contents, envExisted);
 }
 
 /**
@@ -274,5 +278,8 @@ export function writeEnvFile(installDir: string, envVars: Partial<EnvVars>): voi
 
   ensureGitignore(installDir, '.env', ENV_COVERING_PATTERNS);
 
-  writeSecretFile(envPath, upsertEnvLines(existingContent, definedVars(envVars)), envExisted);
+  const contents = upsertEnvLines(existingContent, definedVars(envVars));
+  // Before the agent can read the file, so its secret values are redacted from the log.
+  registerSecretsFromEnv(contents);
+  writeSecretFile(envPath, contents, envExisted);
 }

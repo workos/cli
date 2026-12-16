@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const { mockQuery, mockConfig } = vi.hoisted(() => ({
   mockQuery: vi.fn(),
@@ -76,7 +79,16 @@ vi.mock('./config-store.js', () => ({
   isUnclaimedEnvironment: vi.fn(() => false),
 }));
 
-import { runAgent, AgentErrorType, initializeAgent, installerCanUseTool, type AgentConfig } from './agent-interface.js';
+import {
+  runAgent,
+  AgentErrorType,
+  initializeAgent,
+  installerCanUseTool,
+  registerEnvSecretsFromToolInput,
+  type AgentConfig,
+} from './agent-interface.js';
+import { redactSecretsInText, resetRegisteredSecretsForTests } from '../utils/redact.js';
+import { logInfo } from '../utils/debug.js';
 import { startCredentialProxy, startClaimTokenProxy } from './credential-proxy.js';
 import { getActiveEnvironment, isUnclaimedEnvironment } from './config-store.js';
 import { hasCredentials, getCredentials } from './credentials.js';
@@ -179,6 +191,15 @@ describe('runAgent retry loop', () => {
     // permission rules that would apply before installerCanUseTool.
     expect(options.settingSources).toEqual([]);
     expect(options.strictMcpConfig).toBe(true);
+  });
+
+  it('does not save session transcripts, which hold env file contents', async () => {
+    mockQuery.mockImplementation(createMockSDKResponse([{ text: 'Done!' }]));
+
+    await runAgent(makeAgentConfig(), 'Test prompt', makeOptions(), undefined, emitter);
+
+    const { options } = mockQuery.mock.calls[0][0] as { options: Record<string, unknown> };
+    expect(options.persistSession).toBe(false);
   });
 
   const systemAppendFor = async (retryConfig?: { maxRetries: number; validateAndFormat: () => Promise<null> }) => {
@@ -692,5 +713,86 @@ describe('installerCanUseTool', () => {
       expect(verdict('npx workos whoami')).toBe('deny');
       expect(verdict('ls -la')).toBe('deny');
     });
+  });
+});
+
+describe('registerEnvSecretsFromToolInput', () => {
+  const password = '0123456789abcdef0123456789abcdef';
+  const written = 'fedcba9876543210fedcba9876543210';
+  let dir: string;
+
+  beforeEach(() => {
+    resetRegisteredSecretsForTests();
+    dir = mkdtempSync(join(tmpdir(), 'workos-tool-env-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('records secrets from an env file the agent reads, anywhere in the project', () => {
+    mkdirSync(join(dir, 'apps', 'web'), { recursive: true });
+    writeFileSync(join(dir, 'apps', 'web', '.env.local'), `WORKOS_COOKIE_PASSWORD=${password}\n`);
+
+    registerEnvSecretsFromToolInput({ file_path: 'apps/web/.env.local' }, dir);
+
+    expect(redactSecretsInText(`read ${password}`)).toBe('read [REDACTED]');
+  });
+
+  it('records secrets the agent writes into an env file', () => {
+    registerEnvSecretsFromToolInput(
+      { file_path: join(dir, '.env'), old_string: 'X=1', new_string: `X=1\nWORKOS_COOKIE_PASSWORD=${written}` },
+      dir,
+    );
+
+    expect(redactSecretsInText(`wrote ${written}`)).toBe('wrote [REDACTED]');
+  });
+
+  it('records the secrets before runAgent logs the tool call and its result', async () => {
+    const envPath = join(dir, '.env.local');
+    const logged: string[] = [];
+    // Apply the redaction of the real logger at the time of each log call.
+    vi.mocked(logInfo).mockImplementation((...args: unknown[]) => {
+      logged.push(redactSecretsInText(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')));
+    });
+    mockQuery.mockReset();
+    mockQuery.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      async function* response() {
+        for await (const _promptMsg of prompt) {
+          // The file does not exist when the agent starts, so the startup scan cannot record it.
+          writeFileSync(envPath, `WORKOS_COOKIE_PASSWORD=${password}\n`);
+          yield {
+            type: 'assistant',
+            message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: envPath } }] },
+          };
+          yield {
+            type: 'user',
+            message: {
+              content: [
+                { type: 'tool_result', tool_use_id: 'toolu_1', content: `WORKOS_COOKIE_PASSWORD=${password}\n` },
+              ],
+            },
+          };
+          yield { type: 'result', subtype: 'success', is_error: false, result: '' };
+        }
+      }
+      return response();
+    });
+
+    try {
+      await runAgent({ ...makeAgentConfig(), workingDirectory: dir }, 'Test prompt', makeOptions({ installDir: dir }));
+    } finally {
+      vi.mocked(logInfo).mockReset();
+    }
+
+    const text = logged.join('\n');
+    expect(text).toContain('WORKOS_COOKIE_PASSWORD=[REDACTED]');
+    expect(text).not.toContain(password);
+  });
+
+  it('ignores files that are not env files', () => {
+    registerEnvSecretsFromToolInput(
+      { file_path: join(dir, 'notes.md'), content: `WORKOS_COOKIE_PASSWORD=${written}` },
+      dir,
+    );
+
+    expect(redactSecretsInText(written)).toBe(written);
   });
 });
