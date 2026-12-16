@@ -88,6 +88,7 @@ import {
   type AgentConfig,
 } from './agent-interface.js';
 import { redactSecretsInText, resetRegisteredSecretsForTests } from '../utils/redact.js';
+import { logInfo } from '../utils/debug.js';
 import { startCredentialProxy, startClaimTokenProxy } from './credential-proxy.js';
 import { getActiveEnvironment, isUnclaimedEnvironment } from './config-store.js';
 import { hasCredentials, getCredentials } from './credentials.js';
@@ -742,6 +743,48 @@ describe('registerEnvSecretsFromToolInput', () => {
     );
 
     expect(redactSecretsInText(`wrote ${written}`)).toBe('wrote [REDACTED]');
+  });
+
+  it('records the secrets before runAgent logs the tool call and its result', async () => {
+    const envPath = join(dir, '.env.local');
+    const logged: string[] = [];
+    // Apply the redaction of the real logger at the time of each log call.
+    vi.mocked(logInfo).mockImplementation((...args: unknown[]) => {
+      logged.push(redactSecretsInText(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')));
+    });
+    mockQuery.mockReset();
+    mockQuery.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      async function* response() {
+        for await (const _promptMsg of prompt) {
+          // The file does not exist when the agent starts, so the startup scan cannot record it.
+          writeFileSync(envPath, `WORKOS_COOKIE_PASSWORD=${password}\n`);
+          yield {
+            type: 'assistant',
+            message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: envPath } }] },
+          };
+          yield {
+            type: 'user',
+            message: {
+              content: [
+                { type: 'tool_result', tool_use_id: 'toolu_1', content: `WORKOS_COOKIE_PASSWORD=${password}\n` },
+              ],
+            },
+          };
+          yield { type: 'result', subtype: 'success', is_error: false, result: '' };
+        }
+      }
+      return response();
+    });
+
+    try {
+      await runAgent({ ...makeAgentConfig(), workingDirectory: dir }, 'Test prompt', makeOptions({ installDir: dir }));
+    } finally {
+      vi.mocked(logInfo).mockReset();
+    }
+
+    const text = logged.join('\n');
+    expect(text).toContain('WORKOS_COOKIE_PASSWORD=[REDACTED]');
+    expect(text).not.toContain(password);
   });
 
   it('ignores files that are not env files', () => {

@@ -361,7 +361,7 @@ export function registerEnvSecretsFromToolInput(input: unknown, workingDirectory
   if (typeof filePath !== 'string' || !basename(filePath).startsWith('.env')) return;
   registerSecretsFromEnvFile(resolve(workingDirectory, filePath));
   for (const text of [content, newString]) {
-    if (typeof text === 'string') registerSecretsFromEnv(text);
+    if (typeof text === 'string') registerSecretsFromEnv(text, basename(filePath));
   }
 }
 
@@ -811,7 +811,7 @@ export async function runAgent(
     logInfo('Loading plugin from:', pluginPath);
 
     // Record the env secrets anywhere in the project, so whatever surfaces them is redacted.
-    registerSecretsFromEnvFiles(agentConfig.workingDirectory);
+    await registerSecretsFromEnvFiles(agentConfig.workingDirectory);
 
     const response = query({
       prompt: createPromptStream(),

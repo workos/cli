@@ -6,6 +6,7 @@ import {
   redactSecretsInText,
   registerSecret,
   registerSecretsFromEnv,
+  registerSecretsFromEnvFile,
   registerSecretsFromEnvFiles,
   resetRegisteredSecretsForTests,
 } from './redact.js';
@@ -149,14 +150,61 @@ describe('redactSecretsInText', () => {
       expect(redactSecretsInText(COOKIE_PASSWORD)).toBe('[REDACTED]');
     });
 
-    it('records nested .env files, so a Grep result that shows one is redacted', () => {
+    it.each([
+      ['CR CR LF', '\r\r\n'],
+      ['CR only', '\r'],
+    ])('records values from a file with %s line ends', (_label, eol) => {
+      registerSecretsFromEnv(`WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}${eol}WORKOS_CLAIM_TOKEN=${CLAIM_TOKEN}${eol}`);
+      expect(redactSecretsInText(`${COOKIE_PASSWORD} ${CLAIM_TOKEN}`)).toBe('[REDACTED] [REDACTED]');
+    });
+
+    it('records a value that contains a Unicode line separator', () => {
+      const value = `first ${PASSWORD_PART}`;
+      registerSecretsFromEnv(`WORKOS_COOKIE_PASSWORD=${value}\n`);
+      for (const text of serializations(value)) expect(redactSecretsInText(text)).not.toContain(PASSWORD_PART);
+    });
+
+    it.each([
+      ['double quotes', `"${COOKIE_PASSWORD}" # rotate yearly`],
+      ['single quotes', `'${COOKIE_PASSWORD}' # rotate yearly`],
+      ['no space before the comment', `"${COOKIE_PASSWORD}"# rotate yearly`],
+      ['a quote in the comment', `"${COOKIE_PASSWORD}" # was "old" # until May`],
+    ])('records a quoted value without its inline comment: %s', (_label, value) => {
+      registerSecretsFromEnv(`WORKOS_COOKIE_PASSWORD=${value}`);
+      expect(redactSecretsInText(`using ${COOKIE_PASSWORD}`)).toBe('using [REDACTED]');
+    });
+
+    it('does not record short placeholders from a template env file', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'workos-redact-'));
+      try {
+        writeFileSync(
+          join(dir, '.env.example'),
+          `WORKOS_API_KEY=undefined\nWORKOS_COOKIE_PASSWORD=password\nWORKOS_CLAIM_TOKEN=${CLAIM_TOKEN}\n`,
+        );
+        registerSecretsFromEnvFile(join(dir, '.env.example'));
+
+        const text = 'TypeError: cannot read properties of undefined. Set a cookie password.';
+        expect(redactSecretsInText(text)).toBe(text);
+        // A long value in a template file can be a real secret.
+        expect(redactSecretsInText(CLAIM_TOKEN)).toBe('[REDACTED]');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('records a short value from an env file that is not a template', () => {
+      registerSecretsFromEnv('WORKOS_COOKIE_PASSWORD=hunter2!', '.env.local');
+      expect(redactSecretsInText('hunter2!')).toBe('[REDACTED]');
+    });
+
+    it('records nested .env files, so a Grep result that shows one is redacted', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'workos-redact-'));
       try {
         mkdirSync(join(dir, 'apps', 'web'), { recursive: true });
         mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true });
         writeFileSync(join(dir, 'apps', 'web', '.env.local'), `WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}\n`);
         writeFileSync(join(dir, 'node_modules', 'pkg', '.env'), `WORKOS_CLAIM_TOKEN=${CLAIM_TOKEN}\n`);
-        registerSecretsFromEnvFiles(dir);
+        await registerSecretsFromEnvFiles(dir);
 
         const grepResult = `apps/web/.env.local:1:WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}`;
         for (const text of serializations(grepResult)) expect(redactSecretsInText(text)).not.toContain(COOKIE_PASSWORD);
@@ -167,16 +215,54 @@ describe('redactSecretsInText', () => {
       }
     });
 
-    it('records the values in every .env file in a directory', () => {
+    it('records the values in every .env file in a directory', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'workos-redact-'));
       try {
         writeFileSync(join(dir, '.env'), `WORKOS_API_KEY=${API_KEY}\n`);
         writeFileSync(join(dir, '.env.local'), `WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}\n`);
         writeFileSync(join(dir, 'notes.txt'), `WORKOS_CLAIM_TOKEN=${CLAIM_TOKEN}\n`);
-        registerSecretsFromEnvFiles(dir);
+        await registerSecretsFromEnvFiles(dir);
 
         const out = redactSecretsInText(`${API_KEY} ${COOKIE_PASSWORD} ${CLAIM_TOKEN}`);
         expect(out).toBe(`[REDACTED] [REDACTED] ${CLAIM_TOKEN}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('skips tool folders and Python virtual environments, whatever their name', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'workos-redact-'));
+      try {
+        // A virtual environment with the name of an env file, and one with a usual name.
+        for (const venv of ['.env', 'env']) {
+          mkdirSync(join(dir, venv, 'lib', 'pkg'), { recursive: true });
+          writeFileSync(join(dir, venv, 'pyvenv.cfg'), 'home = /usr/bin\n');
+          writeFileSync(join(dir, venv, 'lib', 'pkg', '.env'), `WORKOS_CLAIM_TOKEN=${CLAIM_TOKEN}\n`);
+        }
+        mkdirSync(join(dir, '.claude', 'worktrees', 'copy'), { recursive: true });
+        writeFileSync(join(dir, '.claude', 'worktrees', 'copy', '.env'), `WORKOS_API_KEY=${API_KEY}\n`);
+        writeFileSync(join(dir, '.env.local'), `WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}\n`);
+        await registerSecretsFromEnvFiles(dir);
+
+        expect(redactSecretsInText(COOKIE_PASSWORD)).toBe('[REDACTED]');
+        expect(redactSecretsInText(CLAIM_TOKEN)).toBe(CLAIM_TOKEN);
+        // The key pattern still masks an API key that the scan did not record.
+        expect(redactSecretsInText(API_KEY)).toBe('sk_test_...nop');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('reads the directories near the root first and stops at the directory limit', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'workos-redact-'));
+      try {
+        mkdirSync(join(dir, 'apps', 'web'), { recursive: true });
+        writeFileSync(join(dir, 'apps', '.env'), `WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}\n`);
+        writeFileSync(join(dir, 'apps', 'web', '.env'), `WORKOS_CLAIM_TOKEN=${CLAIM_TOKEN}\n`);
+        // The limit of two directories covers the root and `apps`, not `apps/web`.
+        await registerSecretsFromEnvFiles(dir, 6, 2);
+
+        expect(redactSecretsInText(`${COOKIE_PASSWORD} ${CLAIM_TOKEN}`)).toBe(`[REDACTED] ${CLAIM_TOKEN}`);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -192,6 +278,12 @@ describe('redactSecretsInText', () => {
       registerSecretsFromEnv(`WORKOS_COOKIE_PASSWORD=${COOKIE_PASSWORD}`);
       const start = performance.now();
       for (const t of serializations(text)) redactSecretsInText(t);
+      expect(performance.now() - start).toBeLessThan(100);
+    });
+
+    it('records a value that has 64,000 spaces before a comment quickly', () => {
+      const start = performance.now();
+      registerSecretsFromEnv(`WORKOS_API_KEY=a${' '.repeat(64_000)}b #c`);
       expect(performance.now() - start).toBeLessThan(100);
     });
   });

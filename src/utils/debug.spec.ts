@@ -192,6 +192,28 @@ describe('debug logging', () => {
     expect(printed).not.toContain(cookiePassword);
   });
 
+  it('keeps the message and stack of an Error, with secrets redacted', async () => {
+    const { initLogFile, getLogFilePath, logError, enableDebugLogs, debug } = await import('./debug.js');
+    const ui = (await import('./ui.js')).default as unknown as { log: { info: ReturnType<typeof vi.fn> } };
+    const apiKey = 'sk_test_abcdefghijklmnop';
+    const error = new Error(`gateway returned 500 for ${apiKey}`);
+
+    initLogFile();
+    enableDebugLogs();
+    logError('Agent run failed:', error);
+    debug('Full error:', error);
+
+    const logged = readFileSync(getLogFilePath()!, 'utf-8');
+    const printed = ui.log.info.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('Agent run failed: Error: gateway returned 500');
+    expect(printed).toContain('Full error: Error: gateway returned 500');
+    for (const text of [logged, printed]) {
+      // A stack frame, which an object copy of the Error does not have.
+      expect(text).toContain('debug.spec.ts');
+      expect(text).not.toContain(apiKey);
+    }
+  });
+
   // Windows doesn't report POSIX permission bits.
   it.skipIf(process.platform === 'win32')('creates the log file readable only by its owner', async () => {
     const { initLogFile, getLogFilePath } = await import('./debug.js');

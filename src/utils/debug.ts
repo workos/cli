@@ -84,7 +84,11 @@ export function getLogFilePath(): string | null {
 
 /** Build a log line from `args` with secrets removed, for the log file and the terminal. */
 function formatRedacted(args: unknown[]): string {
-  const redactedArgs = args.map((a) => (typeof a === 'object' && a !== null ? redactCredentials(a) : a));
+  // Keep an Error as it is. redactCredentials copies only enumerable fields, so the copy
+  // has no message and no stack. The text pass below redacts the stack.
+  const redactedArgs = args.map((a) =>
+    typeof a === 'object' && a !== null && !(a instanceof Error) ? redactCredentials(a) : a,
+  );
   // Redact the finished line too: string arguments (including stringified agent
   // messages that carry .env file contents) never pass through redactCredentials.
   return redactSecretsInText(redactedArgs.map((a) => prepareMessage(a)).join(' '));
