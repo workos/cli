@@ -68,13 +68,13 @@ export async function runAuditLogCreateEvent(
  */
 function parseEventFile(parsed: Record<string, unknown>): CreateAuditLogEventOptions {
   const { occurred_at, ...rest } = parsed;
-  const value = rest.occurredAt ?? occurred_at;
-  let occurredAt = new Date();
-  if (value !== undefined) {
-    occurredAt = new Date(value as string | number);
-    if (typeof value === 'boolean' || value === null || Number.isNaN(occurredAt.getTime())) {
-      throw new Error(`Invalid occurredAt in event file: ${JSON.stringify(value)}`);
-    }
+  const value = 'occurredAt' in rest ? rest.occurredAt : occurred_at;
+  if (value === undefined) {
+    return { ...rest, occurredAt: new Date() } as CreateAuditLogEventOptions;
+  }
+  const occurredAt = typeof value === 'string' || typeof value === 'number' ? new Date(value) : undefined;
+  if (!occurredAt || Number.isNaN(occurredAt.getTime())) {
+    throw new Error(`Invalid occurredAt in event file: ${JSON.stringify(value)}`);
   }
   return { ...rest, occurredAt } as CreateAuditLogEventOptions;
 }

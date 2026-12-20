@@ -135,6 +135,18 @@ describe('audit-log commands', () => {
       expect(event.occurredAt).toBeInstanceOf(Date);
     });
 
+    it.each([null, ['2025-01-15T10:00:00Z'], true])(
+      'rejects occurredAt %j in the event file before calling the API',
+      async (occurredAt) => {
+        mockReadFile.mockResolvedValue(
+          JSON.stringify({ action: 'user.signed_in', occurredAt, actor: { id: 'user_01', type: 'user' } }),
+        );
+
+        await expect(runAuditLogCreateEvent('org_123', { file: 'event.json' }, 'sk_test')).rejects.toThrow();
+        expect(mockSdk.auditLogs.createEvent).not.toHaveBeenCalled();
+      },
+    );
+
     it('rejects an invalid occurredAt in the event file before calling the API', async () => {
       mockReadFile.mockResolvedValue(
         JSON.stringify({ action: 'user.signed_in', occurredAt: 'yesterday', actor: { id: 'user_01', type: 'user' } }),
