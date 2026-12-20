@@ -93,7 +93,55 @@ describe('audit-log commands', () => {
       await runAuditLogCreateEvent('org_123', { file: 'event.json' }, 'sk_test');
 
       expect(mockReadFile).toHaveBeenCalledWith('event.json', 'utf-8');
-      expect(mockSdk.auditLogs.createEvent).toHaveBeenCalledWith('org_123', eventJson);
+      expect(mockSdk.auditLogs.createEvent).toHaveBeenCalledWith('org_123', {
+        ...eventJson,
+        occurredAt: new Date('2025-01-15T10:00:00Z'),
+      });
+    });
+
+    it('accepts occurred_at in the event file', async () => {
+      mockReadFile.mockResolvedValue(
+        JSON.stringify({
+          action: 'user.signed_in',
+          occurred_at: '2025-01-15T10:00:00Z',
+          actor: { id: 'user_01', type: 'user' },
+          targets: [],
+          context: { location: '127.0.0.1' },
+        }),
+      );
+      mockSdk.auditLogs.createEvent.mockResolvedValue(undefined);
+
+      await runAuditLogCreateEvent('org_123', { file: 'event.json' }, 'sk_test');
+
+      const [, event] = mockSdk.auditLogs.createEvent.mock.calls[0];
+      expect(event.occurredAt).toEqual(new Date('2025-01-15T10:00:00Z'));
+      expect(event).not.toHaveProperty('occurred_at');
+    });
+
+    it('defaults occurredAt to now when the event file omits it', async () => {
+      mockReadFile.mockResolvedValue(
+        JSON.stringify({
+          action: 'user.signed_in',
+          actor: { id: 'user_01', type: 'user' },
+          targets: [],
+          context: { location: '127.0.0.1' },
+        }),
+      );
+      mockSdk.auditLogs.createEvent.mockResolvedValue(undefined);
+
+      await runAuditLogCreateEvent('org_123', { file: 'event.json' }, 'sk_test');
+
+      const [, event] = mockSdk.auditLogs.createEvent.mock.calls[0];
+      expect(event.occurredAt).toBeInstanceOf(Date);
+    });
+
+    it('rejects an invalid occurredAt in the event file before calling the API', async () => {
+      mockReadFile.mockResolvedValue(
+        JSON.stringify({ action: 'user.signed_in', occurredAt: 'yesterday', actor: { id: 'user_01', type: 'user' } }),
+      );
+
+      await expect(runAuditLogCreateEvent('org_123', { file: 'event.json' }, 'sk_test')).rejects.toThrow();
+      expect(mockSdk.auditLogs.createEvent).not.toHaveBeenCalled();
     });
 
     it('errors when required flags missing', async () => {
