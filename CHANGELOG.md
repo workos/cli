@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.0](https://github.com/workos/cli/compare/v0.24.0...v0.25.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* `workos project list --json` environments now contain only id, name, sandbox and clientId instead of every raw backend field.
+
+### Bug Fixes
+
+* **deps:** update minor and patch updates ([#275](https://github.com/workos/cli/issues/275)) ([8755e45](https://github.com/workos/cli/commit/8755e45f41efe76883aca227049f789ac8d854e1))
+* **deps:** update minor and patch updates ([#282](https://github.com/workos/cli/issues/282)) ([752c419](https://github.com/workos/cli/commit/752c4190c9d771961cda85ed4510c52168bb8ab3))
+* **doctor:** point COOKIE_DOMAIN_NOT_SET at a real docs URL ([#159](https://github.com/workos/cli/issues/159)) ([d8a57f0](https://github.com/workos/cli/commit/d8a57f004e6b965ec01dff1130965f4c911096b1))
+* **installer:** redact secrets from installer logs ([#279](https://github.com/workos/cli/issues/279)) ([01e65ef](https://github.com/workos/cli/commit/01e65efdb91ec1c7513ec8f2d7c826b3decdc179))
+* mask WORKOS_API_KEY in debug env output ([#277](https://github.com/workos/cli/issues/277)) ([e67c017](https://github.com/workos/cli/commit/e67c017ae60bbbb755db0013ab365dadffa6068c))
+* **seed:** skip permission slugs already in use ([#287](https://github.com/workos/cli/issues/287)) ([90e130f](https://github.com/workos/cli/commit/90e130f9a1e4bf1b1aa4508a2fc7e38d6252d0eb)), closes [#285](https://github.com/workos/cli/issues/285)
+* surface account-plane FORBIDDEN and slim the team projects query ([#270](https://github.com/workos/cli/issues/270)) ([09a1ff0](https://github.com/workos/cli/commit/09a1ff0bae873ae3c46726c13c09f16ad8e3a79a))
+
 ## [0.24.0](https://github.com/workos/cli/compare/v0.23.0...v0.24.0) (2026-10-21)
 
 
