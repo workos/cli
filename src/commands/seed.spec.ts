@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { ConflictException } from '@workos-inc/node';
 
 vi.mock('node:fs', () => ({
   existsSync: vi.fn(),
@@ -223,6 +224,17 @@ organizations:
       expect(consoleOutput.some((l) => l.includes('exist'))).toBe(true);
     });
 
+    it('does not skip an organization when another organization owns the domain', async () => {
+      mockExistsSync.mockReturnValue(true);
+      mockReadFileSync.mockReturnValue('organizations: [{ name: Test Org, domains: [test.com] }]');
+      mockSdk.organizations.createOrganization.mockRejectedValueOnce(
+        new ConflictException({ requestID: 'req_1', message: 'Domain already in use.' }),
+      );
+
+      await expect(runSeed({ file: 'seed.yml' }, 'sk_test')).rejects.toThrow(CliExit);
+      expect(consoleErrors.join('\n')).toContain('Domain already in use.');
+    });
+
     it('handles permission assignment failure gracefully', async () => {
       mockExistsSync.mockReturnValue(true);
       mockReadFileSync.mockReturnValue(`
@@ -427,6 +439,39 @@ permissions:
       expect(output.status).toBe('ok');
       expect(output.message).toBe('Seed complete');
       expect(output.state.permissions).toHaveLength(1);
+    });
+
+    it('assigns existing custom and system permissions but excludes both from the cleanup state', async () => {
+      mockExistsSync.mockReturnValue(true);
+      mockReadFileSync.mockReturnValue(`
+permissions:
+  - name: Read Posts
+    slug: posts:read
+  - name: Manage API Keys
+    slug: widgets:api-keys:manage
+roles:
+  - name: Admin
+    slug: admin
+    permissions: [posts:read, widgets:api-keys:manage]
+`);
+      mockSdk.authorization.createPermission
+        .mockRejectedValueOnce(
+          new ConflictException({ requestID: 'req_1', message: 'Permission slug already in use.' }),
+        )
+        .mockRejectedValueOnce(
+          new ConflictException({ requestID: 'req_2', code: 'permission_slug_conflict', message: 'Slug taken.' }),
+        );
+      mockSdk.authorization.createEnvironmentRole.mockResolvedValueOnce({ slug: 'admin' });
+      mockSdk.authorization.setEnvironmentRolePermissions.mockResolvedValueOnce({});
+
+      await runSeed({ file: 'seed.yml' }, 'sk_test');
+
+      expect(mockSdk.authorization.setEnvironmentRolePermissions).toHaveBeenCalledWith('admin', {
+        permissions: ['posts:read', 'widgets:api-keys:manage'],
+      });
+      const output = JSON.parse(consoleOutput[0]);
+      expect(output.status).toBe('ok');
+      expect(output.state.permissions).toEqual([]);
     });
 
     it('outputs JSON success on clean', async () => {

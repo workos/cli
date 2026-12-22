@@ -319,6 +319,12 @@ async function applyConfig(client: WorkOSCLIClient, config: NonNullable<SeedConf
 
 function isAlreadyExists(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
+  if ('code' in error && error.code === 'permission_slug_conflict') return true;
   const msg = error.message.toLowerCase();
-  return msg.includes('already exists') || msg.includes('conflict') || msg.includes('duplicate');
+  return (
+    msg.includes('already exists') ||
+    msg.includes('slug already in use') ||
+    msg.includes('conflict') ||
+    msg.includes('duplicate')
+  );
 }
