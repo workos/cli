@@ -35,7 +35,7 @@ export async function runAuditLogCreateEvent(
 
     if (flags.file) {
       const raw = await readFile(flags.file, 'utf-8');
-      event = JSON.parse(raw);
+      event = parseEventFile(JSON.parse(raw));
     } else {
       if (!flags.action || !flags.actorType || !flags.actorId) {
         throw new Error('--action, --actor-type, and --actor-id are required (or use --file)');
@@ -59,6 +59,24 @@ export async function runAuditLogCreateEvent(
   } catch (error) {
     handleApiError(error);
   }
+}
+
+/**
+ * The SDK expects `occurredAt` as a `Date`, but JSON can only carry a string.
+ * Accept `occurredAt` or the API's `occurred_at`, default to now like the flag
+ * path, and reject values that don't parse before any API call.
+ */
+function parseEventFile(parsed: Record<string, unknown>): CreateAuditLogEventOptions {
+  const { occurred_at, ...rest } = parsed;
+  const value = 'occurredAt' in rest ? rest.occurredAt : occurred_at;
+  if (value === undefined) {
+    return { ...rest, occurredAt: new Date() } as CreateAuditLogEventOptions;
+  }
+  const occurredAt = typeof value === 'string' || typeof value === 'number' ? new Date(value) : undefined;
+  if (!occurredAt || Number.isNaN(occurredAt.getTime())) {
+    throw new Error(`Invalid occurredAt in event file: ${JSON.stringify(value)}`);
+  }
+  return { ...rest, occurredAt } as CreateAuditLogEventOptions;
 }
 
 // ── export ────────────────────────────────────────────────────────────
