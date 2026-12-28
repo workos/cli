@@ -16,6 +16,6 @@ export class InstallDeclinedError extends Error {
     super(message);
     this.name = 'InstallDeclinedError';
     this.code = code;
-    if (recovery) this.recovery = recovery;
+    this.recovery = recovery;
   }
 }
