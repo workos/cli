@@ -73,7 +73,7 @@ export async function runAgentInstaller(config: FrameworkConfig, options: Instal
   // Reject unsupported routers before requesting credentials or changing the project.
   const frameworkContext = config.metadata.gatherContext ? await config.metadata.gatherContext(options) : {};
   if (config.metadata.integration === 'nextjs') {
-    assertSupportedNextJsRouter(frameworkContext.router);
+    assertSupportedNextJsRouter(frameworkContext.router, options.installDir);
     await assertNextjsSignInRouteAvailable(options.installDir);
   }
 

@@ -88,14 +88,14 @@ export async function assertInstallPreflight(
  * needs consent: one prompt for a human, the explicit flag everywhere else.
  * Without either, decline with the next steps.
  */
-export async function confirmNextjsPagesSetup(opts: Pick<InstallerOptions, 'router'>): Promise<void> {
+export async function confirmNextjsPagesSetup(opts: Pick<InstallerOptions, 'installDir' | 'router'>): Promise<void> {
   if (opts.router === 'pages') return;
 
   const decline = () => {
     throw new InstallDeclinedError(
       NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE,
       'unsupported_nextjs_router',
-      nextjsPagesRouterRecovery(),
+      nextjsPagesRouterRecovery(opts.installDir),
     );
   };
 

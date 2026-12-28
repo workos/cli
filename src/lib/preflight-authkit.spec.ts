@@ -69,7 +69,8 @@ describe('preflight-authkit', () => {
       expect(declined.message).toContain('AuthKit for Next.js supports App Router only');
       expect(declined.recovery?.hints[0]).toMatchObject({
         description: expect.stringContaining('@workos-inc/authkit-react'),
-        command: expect.stringMatching(/ install --router pages$/),
+        // The test project is a temp dir, not cwd, so the re-run must target it.
+        command: expect.stringMatching(/ install --router pages --install-dir \S+$/),
       });
       expect(declined.recovery?.hints[1]?.description).toContain('app/layout.tsx');
       return declined;

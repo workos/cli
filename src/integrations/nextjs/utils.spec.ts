@@ -175,22 +175,25 @@ describe('assertSupportedNextJsRouter', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => setOutputMode('human'));
 
+  const declineFor = (installDir: string): unknown => {
+    try {
+      assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER, installDir);
+    } catch (e) {
+      return e;
+    }
+    return undefined;
+  };
+
   it('allows App Router', () => {
-    expect(() => assertSupportedNextJsRouter(NextJsRouter.APP_ROUTER)).not.toThrow();
+    expect(() => assertSupportedNextJsRouter(NextJsRouter.APP_ROUTER, process.cwd())).not.toThrow();
   });
 
   it('declines Pages Router with recovery hints naming the authkit-react opt-in', () => {
-    let error: unknown;
-    try {
-      assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER);
-    } catch (e) {
-      error = e;
-    }
-    expect(error).toMatchObject({
+    expect(declineFor(process.cwd())).toMatchObject({
       code: 'unsupported_nextjs_router',
       recovery: {
         hints: [
-          expect.objectContaining({ command: expect.stringMatching(/install --router pages$/) }),
+          expect.objectContaining({ command: expect.stringMatching(/ install --router pages$/) }),
           expect.anything(),
         ],
       },
@@ -198,9 +201,14 @@ describe('assertSupportedNextJsRouter', () => {
     expect(ui.log.warn).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the original --install-dir in the opt-in command', () => {
+    const error = declineFor('/tmp/my site') as { recovery: { hints: Array<{ command?: string }> } };
+    expect(error.recovery.hints[0].command).toMatch(/ install --router pages --install-dir '\/tmp\/my site'$/);
+  });
+
   it('keeps --json output to the structured error', () => {
     setOutputMode('json');
-    expect(() => assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER)).toThrow();
+    expect(() => assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER, process.cwd())).toThrow();
     expect(ui.log.warn).not.toHaveBeenCalled();
   });
 });
