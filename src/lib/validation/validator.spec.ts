@@ -1615,9 +1615,30 @@ describe('validateInstallation', () => {
       expect(errors((await validate()).issues)).toEqual([]);
     });
 
+    it('accepts a declaration followed by an ordinary statement without a semicolon', async () => {
+      fixture({
+        appSource: withTarget(
+          'const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI // the registered URL\nconst unused = 1',
+        ),
+      });
+      expect(errors((await validate()).issues)).toEqual([]);
+    });
+
+    it('accepts a declaration whose initializer starts on the next line', async () => {
+      fixture({
+        appSource: withTarget('const target =\n  process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI\nconst unused = 1'),
+      });
+      expect(errors((await validate()).issues)).toEqual([]);
+    });
+
     it.each([
       ['a hardcoded local const, despite an unrelated export of the same name', "'http://localhost:5173/callback'"],
       ['a local const that appends to the env read', "process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI + '/wrong'"],
+      ['an append on the next line', "process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI\n  + '/wrong'"],
+      ['an append after a trailing operator', "process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI +\n  '/wrong'"],
+      ['a fallback on the next line', "process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI\n  || 'http://localhost:5173'"],
+      ['a member access on the next line', 'process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI\n  ?.trim()'],
+      ['a continuation after a comment line', "process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI\n  // note\n  + '/wrong'"],
     ])('fails for %s', async (_label, initializer) => {
       fixture({ appSource: withTarget(`const target = ${initializer};`) });
       write('lib/unused.js', 'export const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;');
@@ -1712,6 +1733,37 @@ describe('validateInstallation', () => {
       );
       const result = await validate();
       expect(errors(result.issues)).toEqual([]);
+    });
+
+    it.each([
+      [
+        'accepts',
+        'a multi-line object with as const',
+        '{\n  redirectUri: process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI,\n} as const',
+        true,
+      ],
+      [
+        'fails',
+        'an object key appended to on the next line',
+        "{\n  redirectUri: process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI\n    + '/wrong',\n}",
+        false,
+      ],
+      [
+        'fails',
+        'an object read through a fallback',
+        '{ redirectUri: process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI }\n  || {}',
+        false,
+      ],
+    ])('%s a shared config that is %s', async (_verb, _label, initializer, passes) => {
+      fixture({
+        appSource: `import { authConfig } from '../lib/auth-config';\n${app(
+          '<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={authConfig.redirectUri}>',
+        )}`,
+      });
+      write('lib/auth-config.ts', `export const authConfig = ${initializer}\n`);
+      const issues = (await validate()).issues;
+      if (passes) expect(errors(issues)).toEqual([]);
+      else expect(issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
     });
 
     it.each(['pages/api/auth.ts', 'src/pages/api/callback.ts'])(

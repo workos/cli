@@ -426,25 +426,90 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** The trimmed initializer of `const|let|var name = …` (an object literal whole), if declared. */
+/** The complete initializer of `const|let|var name = …`, comments dropped, if declared. */
 function declarationInitializer(source: string, name: string, exported = false): string | undefined {
   const declaration = new RegExp(
     `${exported ? '\\bexport\\s+' : '\\b'}(?:const|let|var)\\s+${escapeRegExp(name)}\\s*(?::[^=]+)?=\\s*`,
   ).exec(source);
   if (!declaration) return undefined;
-  const from = declaration.index + declaration[0].length;
-  if (source[from] !== '{') return source.slice(from).split(/[;\n]/, 1)[0].trim();
-  let depth = 0;
-  for (let i = from; i < source.length; i++) {
-    if (source[i] === '{') depth++;
-    else if (source[i] === '}' && --depth === 0) return source.slice(from, i + 1);
-  }
-  return undefined;
+  return initializerAt(source, declaration.index + declaration[0].length);
 }
 
-/** Whether an object literal's key is exactly value, with nothing appended. */
-function objectKeyIs(objectLiteral: string, key: string, value: string): boolean {
-  return new RegExp(`[{,]\\s*${escapeRegExp(key)}\\s*:\\s*${escapeRegExp(value)}\\s*[,}]`).test(objectLiteral);
+// A line that starts with one of these continues the expression on the line before it.
+const CONTINUATION_START = /^(?:[+\-*/%?:.[(`]|\|\||&&)/;
+// So does a line that ends with one of these.
+const CONTINUATION_END = /[+\-*/%?:.=<>&|^]$/;
+
+/**
+ * The expression starting at from, read to the end of its statement as JavaScript
+ * reads it: up to a `;` or `,` outside brackets, or a line break that no operator
+ * on either side carries across.
+ */
+function initializerAt(source: string, from: number): string {
+  let text = '';
+  let depth = 0;
+  let i = from;
+  while (i < source.length) {
+    const char = source[i];
+    if (source.startsWith('//', i) || source.startsWith('/*', i)) {
+      i = afterComment(source, i);
+      text += ' ';
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      let close = i + 1;
+      while (close < source.length && source[close] !== char) close += source[close] === '\\' ? 2 : 1;
+      text += source.slice(i, close + 1);
+      i = close + 1;
+      continue;
+    }
+    if ('([{'.includes(char)) depth++;
+    else if (')]}'.includes(char)) {
+      if (depth === 0) break;
+      depth--;
+    } else if (depth === 0 && (char === ';' || char === ',')) break;
+    else if (depth === 0 && char === '\n') {
+      const before = text.trimEnd();
+      if (before !== '' && !CONTINUATION_END.test(before) && !CONTINUATION_START.test(nextCode(source, i + 1))) break;
+    }
+    text += char;
+    i++;
+  }
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** The index just past the comment that starts at i. */
+function afterComment(source: string, i: number): number {
+  const end = source.startsWith('//', i) ? source.indexOf('\n', i) : source.indexOf('*/', i + 2);
+  if (end === -1) return source.length;
+  return source.startsWith('//', i) ? end : end + 2;
+}
+
+/** The first two characters of code at or after from, skipping blank space and comments. */
+function nextCode(source: string, from: number): string {
+  let i = from;
+  for (;;) {
+    while (i < source.length && /\s/.test(source[i])) i++;
+    if (!source.startsWith('//', i) && !source.startsWith('/*', i)) return source.slice(i, i + 2);
+    i = afterComment(source, i);
+  }
+}
+
+/** Whether an initializer is one object literal whose key is exactly value, with nothing appended. */
+function objectKeyIs(initializer: string, key: string, value: string): boolean {
+  const literal = initializer.replace(/\s+(?:as\s+const|satisfies\s+[\w$.]+)$/, '');
+  if (!literal.startsWith('{') || closingBrace(literal) !== literal.length - 1) return false;
+  return new RegExp(`[{,]\\s*${escapeRegExp(key)}\\s*:\\s*${escapeRegExp(value)}\\s*[,}]`).test(literal);
+}
+
+/** The index of the brace that closes the one opening text. */
+function closingBrace(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return i;
+  }
+  return -1;
 }
 
 /** The module and exported name behind a named import of local, e.g. `import { a as local } from './m'`. */
