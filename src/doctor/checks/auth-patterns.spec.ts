@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { checkAuthPatterns } from './auth-patterns.js';
+import { checkFramework } from './framework.js';
 import type { FrameworkInfo, EnvironmentInfo, SdkInfo, DoctorOptions } from '../types.js';
 
 // --- Fixture helpers ---
@@ -981,6 +982,83 @@ describe('checkAuthPatterns', () => {
       expect(codes).toContain('MISSING_AUTHKIT_PROVIDER');
       expect(codes).toContain('CALLBACK_ROUTE_MISSING');
       expect(codes).toContain('API_KEY_LEAKED_TO_CLIENT');
+    });
+  });
+
+  describe('Next.js Pages Router with authkit-react', () => {
+    const PAGES_APP = [
+      "import { AuthKitProvider } from '@workos-inc/authkit-react';",
+      'export default function App({ Component, pageProps }) {',
+      '  return (',
+      '    <AuthKitProvider',
+      '      clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID}',
+      '      redirectUri={process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI}',
+      '    >',
+      '      <Component {...pageProps} />',
+      '    </AuthKitProvider>',
+      '  );',
+      '}',
+    ].join('\n');
+
+    function writePagesProject(appSource = PAGES_APP) {
+      writeFixtureFile(
+        testDir,
+        'package.json',
+        JSON.stringify({ dependencies: { next: '15.0.0', '@workos-inc/authkit-react': '^0.1.0' } }),
+      );
+      writeFixtureFile(testDir, 'pages/_app.tsx', appSource);
+      writeFixtureFile(testDir, 'pages/index.tsx', 'export default function Home() { return null; }');
+      writeFixtureFile(
+        testDir,
+        '.env.local',
+        'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n',
+      );
+      writeFixtureFile(testDir, '.gitignore', '.env*\nnode_modules\n');
+    }
+
+    const pagesSdk = () => makeSdk({ name: '@workos-inc/authkit-react' });
+    const pagesEnv = () =>
+      makeEnv({ apiKeyConfigured: false, apiKeyType: null, redirectUri: 'http://localhost:3000/' });
+
+    it('reports no middleware, callback route or error findings for a clean Pages install', async () => {
+      writePagesProject();
+      const framework = await checkFramework(makeOptions(testDir));
+      const result = await checkAuthPatterns(makeOptions(testDir), framework, pagesEnv(), pagesSdk());
+
+      const codes = result.findings.map((f) => f.code);
+      expect(codes).not.toContain('MISSING_MIDDLEWARE');
+      expect(codes).not.toContain('CALLBACK_ROUTE_MISSING');
+      expect(codes).not.toContain('MISSING_AUTHKIT_PROVIDER');
+      expect(result.findings.filter((f) => f.severity === 'error')).toEqual([]);
+      // 5 cross-framework + the AuthKitProvider check
+      expect(result.checksRun).toBe(6);
+    });
+
+    it('warns when pages/_app lacks AuthKitProvider', async () => {
+      writePagesProject(
+        'export default function App({ Component, pageProps }) { return <Component {...pageProps} />; }',
+      );
+      const framework = await checkFramework(makeOptions(testDir));
+      const result = await checkAuthPatterns(makeOptions(testDir), framework, pagesEnv(), pagesSdk());
+
+      const finding = result.findings.find((f) => f.code === 'MISSING_AUTHKIT_PROVIDER');
+      expect(finding?.filePath).toBe('pages/_app.tsx');
+    });
+
+    it('still flags middleware and callback route for an App Router app', async () => {
+      writeFixtureFile(
+        testDir,
+        'package.json',
+        JSON.stringify({ dependencies: { next: '15.0.0', '@workos-inc/authkit-nextjs': '^2.0.0' } }),
+      );
+      writeFixtureFile(testDir, 'app/layout.tsx', '<AuthKitProvider>{children}</AuthKitProvider>');
+      const framework = await checkFramework(makeOptions(testDir));
+      const result = await checkAuthPatterns(makeOptions(testDir), framework, makeEnv(), makeSdk());
+
+      const codes = result.findings.map((f) => f.code);
+      expect(codes).toContain('MISSING_MIDDLEWARE');
+      expect(codes).toContain('CALLBACK_ROUTE_MISSING');
+      expect(result.checksRun).toBe(11);
     });
   });
 });

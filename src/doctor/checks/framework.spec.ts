@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, writeFile, rm, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { checkFramework } from './framework.js';
+import { checkFramework, isNextjsPagesAuthKitReact } from './framework.js';
 
 function makePackageJson(deps: Record<string, string> = {}): string {
   return JSON.stringify({ dependencies: deps });
@@ -106,5 +106,67 @@ describe('checkFramework - new frameworks', () => {
   it('returns null for no package.json', async () => {
     const result = await checkFramework({ installDir: dir });
     expect(result.name).toBeNull();
+  });
+});
+
+describe('checkFramework - Next.js router layouts', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'doctor-fw-next-'));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function writeFixture(relativePath: string, content = 'export default function Page() { return null; }\n') {
+    const fullPath = join(dir, relativePath);
+    await mkdir(join(fullPath, '..'), { recursive: true });
+    await writeFile(fullPath, content);
+  }
+
+  it('detects a Pages-only app on authkit-react as the nextjs-pages setup with a root redirect', async () => {
+    await writeFixture('package.json', makePackageJson({ next: '15.0.0', '@workos-inc/authkit-react': '^0.1.0' }));
+    await writeFixture('pages/index.tsx');
+    const result = await checkFramework({ installDir: dir });
+    expect(result.name).toBe('Next.js');
+    expect(result.variant).toBe('pages-router-authkit-react');
+    expect(isNextjsPagesAuthKitReact(result)).toBe(true);
+    expect(result.expectedCallbackPath).toBe('/');
+    expect(result.detectedPort).toBe(3000);
+  });
+
+  it('keeps an App Router app on authkit-nextjs as app-router with /auth/callback', async () => {
+    await writeFixture('package.json', makePackageJson({ next: '15.0.0', '@workos-inc/authkit-nextjs': '^2.0.0' }));
+    await writeFixture('app/layout.tsx');
+    const result = await checkFramework({ installDir: dir });
+    expect(result.variant).toBe('app-router');
+    expect(isNextjsPagesAuthKitReact(result)).toBe(false);
+    expect(result.expectedCallbackPath).toBe('/auth/callback');
+  });
+
+  it('keeps a mixed app on authkit-react as hybrid', async () => {
+    await writeFixture('package.json', makePackageJson({ next: '15.0.0', '@workos-inc/authkit-react': '^0.1.0' }));
+    await writeFixture('app/layout.tsx');
+    await writeFixture('pages/index.tsx');
+    const result = await checkFramework({ installDir: dir });
+    expect(result.variant).toBe('hybrid');
+    expect(result.expectedCallbackPath).toBe('/auth/callback');
+  });
+
+  it('keeps a Pages-only app on authkit-nextjs as pages-router', async () => {
+    await writeFixture(
+      'package.json',
+      makePackageJson({
+        next: '15.0.0',
+        '@workos-inc/authkit-nextjs': '^2.0.0',
+        '@workos-inc/authkit-react': '^0.1.0',
+      }),
+    );
+    await writeFixture('pages/index.tsx');
+    const result = await checkFramework({ installDir: dir });
+    expect(result.variant).toBe('pages-router');
+    expect(result.expectedCallbackPath).toBe('/auth/callback');
   });
 });

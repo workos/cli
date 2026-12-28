@@ -1,5 +1,6 @@
 import type { Issue, DoctorReport } from './types.js';
 import { getInstallHint, languageToSdkLanguage } from './checks/language.js';
+import { isNextjsPagesAuthKitReact } from './checks/framework.js';
 import { formatWorkOSCommand } from '../utils/command-invocation.js';
 
 export const ISSUE_DEFINITIONS = {
@@ -67,6 +68,13 @@ export const ISSUE_DEFINITIONS = {
   },
 };
 
+// The Next.js Pages Router setup reads its client ID in the browser, under the NEXT_PUBLIC_ name.
+const MISSING_BROWSER_CLIENT_ID = {
+  ...ISSUE_DEFINITIONS.MISSING_CLIENT_ID,
+  message: 'NEXT_PUBLIC_WORKOS_CLIENT_ID environment variable not set',
+  remediation: 'Set NEXT_PUBLIC_WORKOS_CLIENT_ID in your .env.local file',
+};
+
 // Only these AuthKit SDKs read WORKOS_COOKIE_DOMAIN; the others ignore it.
 const COOKIE_DOMAIN_DOCS: Record<string, string> = {
   '@workos-inc/authkit-nextjs': 'https://workos.com/docs/sdks/authkit-nextjs#readme-optional-configuration',
@@ -98,13 +106,15 @@ export function detectIssues(report: Omit<DoctorReport, 'issues' | 'summary'>): 
     });
   }
 
-  // Environment issues
-  if (!report.environment.apiKeyConfigured) {
+  // Environment issues. A browser-only app has no server, so it needs no API key.
+  const browserOnly = isNextjsPagesAuthKitReact(report.framework);
+  if (!report.environment.apiKeyConfigured && !browserOnly) {
     issues.push({ code: 'MISSING_API_KEY', ...ISSUE_DEFINITIONS.MISSING_API_KEY });
   }
 
   if (!report.environment.clientId) {
-    issues.push({ code: 'MISSING_CLIENT_ID', ...ISSUE_DEFINITIONS.MISSING_CLIENT_ID });
+    const definition = browserOnly ? MISSING_BROWSER_CLIENT_ID : ISSUE_DEFINITIONS.MISSING_CLIENT_ID;
+    issues.push({ code: 'MISSING_CLIENT_ID', ...definition });
   }
 
   const cookieDomainDocs = report.sdk.name ? COOKIE_DOMAIN_DOCS[report.sdk.name] : undefined;

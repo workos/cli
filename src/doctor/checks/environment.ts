@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EnvironmentCheckResult, DoctorOptions } from '../types.js';
+import type { EnvironmentCheckResult, DoctorOptions, FrameworkInfo } from '../types.js';
+import { isNextjsPagesAuthKitReact } from './framework.js';
 
 function parseEnvFile(content: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -53,13 +54,18 @@ function loadProjectEnv(installDir: string): Record<string, string> {
   return env;
 }
 
-export function checkEnvironment(options?: DoctorOptions): EnvironmentCheckResult {
+export function checkEnvironment(options?: DoctorOptions, framework?: FrameworkInfo): EnvironmentCheckResult {
   // Load project env files, then fall back to process.env
   const projectEnv = options?.installDir ? loadProjectEnv(options.installDir) : {};
 
+  // A browser-only app reads the NEXT_PUBLIC_ names, which Next.js inlines into client code.
+  const appEnvPrefix = framework && isNextjsPagesAuthKitReact(framework) ? 'NEXT_PUBLIC_' : '';
+  const clientIdVar = `${appEnvPrefix}WORKOS_CLIENT_ID`;
+  const redirectUriVar = `${appEnvPrefix}WORKOS_REDIRECT_URI`;
+
   const apiKey = projectEnv.WORKOS_API_KEY ?? process.env.WORKOS_API_KEY ?? null;
-  const clientId = projectEnv.WORKOS_CLIENT_ID ?? process.env.WORKOS_CLIENT_ID ?? null;
-  const redirectUri = projectEnv.WORKOS_REDIRECT_URI ?? process.env.WORKOS_REDIRECT_URI ?? null;
+  const clientId = projectEnv[clientIdVar] ?? process.env[clientIdVar] ?? null;
+  const redirectUri = projectEnv[redirectUriVar] ?? process.env[redirectUriVar] ?? null;
   const cookieDomain = projectEnv.WORKOS_COOKIE_DOMAIN ?? process.env.WORKOS_COOKIE_DOMAIN ?? null;
   const baseUrl = projectEnv.WORKOS_BASE_URL ?? process.env.WORKOS_BASE_URL ?? null;
 

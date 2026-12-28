@@ -70,14 +70,16 @@ export async function maybeRefreshSkills(
 export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
   const interactionMode = getInteractionMode();
 
-  // Environment check first - loads project's .env/.env.local files
+  // Framework first: it decides which env var names the app reads.
+  const framework = await checkFramework(options);
+
+  // Environment check next - loads project's .env/.env.local files
   // Must run before connectivity so the resolved base URL is available
-  const { info: environment, raw: envRaw } = checkEnvironment(options);
+  const { info: environment, raw: envRaw } = checkEnvironment(options, framework);
 
   // Run remaining checks concurrently
-  const [sdk, framework, runtime, connectivity, language, hostExecution, mcpResult] = await Promise.all([
+  const [sdk, runtime, connectivity, language, hostExecution, mcpResult] = await Promise.all([
     checkSdk(options),
-    checkFramework(options),
     checkRuntime(options),
     checkConnectivity(options, environment.baseUrl ?? 'https://api.workos.com'),
     checkLanguage(options.installDir),

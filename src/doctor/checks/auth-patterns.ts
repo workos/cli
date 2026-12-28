@@ -8,6 +8,7 @@ import type {
   SdkInfo,
   DoctorOptions,
 } from '../types.js';
+import { isNextjsPagesAuthKitReact } from './framework.js';
 
 // --- Helpers ---
 
@@ -220,8 +221,17 @@ function checkMiddlewareWrongLocation(ctx: CheckContext): AuthPatternFinding[] {
 
 function checkMissingAuthKitProvider(ctx: CheckContext): AuthPatternFinding[] {
   const layoutPaths: string[] = [];
+  let docsUrl = 'https://workos.com/docs/authkit/nextjs/setup';
 
-  if (ctx.framework.name === 'Next.js') {
+  if (isNextjsPagesAuthKitReact(ctx.framework)) {
+    // The Pages Router has no root layout; the custom App wraps every page.
+    for (const dir of ['pages', join('src', 'pages')]) {
+      for (const ext of ['tsx', 'jsx', 'ts', 'js']) {
+        layoutPaths.push(join(ctx.installDir, dir, `_app.${ext}`));
+      }
+    }
+    docsUrl = 'https://workos.com/docs/user-management/authkit/react';
+  } else if (ctx.framework.name === 'Next.js') {
     layoutPaths.push(
       join(ctx.installDir, 'app', 'layout.tsx'),
       join(ctx.installDir, 'app', 'layout.jsx'),
@@ -251,7 +261,7 @@ function checkMissingAuthKitProvider(ctx: CheckContext): AuthPatternFinding[] {
       message: 'AuthKitProvider not found in root layout — required for AuthKit session management',
       filePath: relative(ctx.installDir, layoutFile),
       remediation: 'Wrap your app with <AuthKitProvider> in the root layout.',
-      docsUrl: 'https://workos.com/docs/authkit/nextjs/setup',
+      docsUrl,
     },
   ];
 }
@@ -610,6 +620,10 @@ const NEXTJS_CHECKS: CheckFn[] = [
   checkCallbackRouteMissing,
 ];
 
+// authkit-react signs in on the page at the redirect URI, so the middleware,
+// callback route and server-side sign-out checks don't apply.
+const NEXTJS_PAGES_AUTHKIT_REACT_CHECKS: CheckFn[] = [checkMissingAuthKitProvider];
+
 const REACT_ROUTER_CHECKS: CheckFn[] = [
   checkWrongCallbackLoader,
   checkMissingRootAuthLoader,
@@ -641,7 +655,7 @@ export async function checkAuthPatterns(
 
   switch (framework.name) {
     case 'Next.js':
-      checks.push(...NEXTJS_CHECKS);
+      checks.push(...(isNextjsPagesAuthKitReact(framework) ? NEXTJS_PAGES_AUTHKIT_REACT_CHECKS : NEXTJS_CHECKS));
       break;
     case 'React Router':
       checks.push(...REACT_ROUTER_CHECKS);

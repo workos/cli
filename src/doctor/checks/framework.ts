@@ -4,7 +4,19 @@ import { readPackageJson, hasPackageInstalled, getPackageVersion } from '../../u
 import { detectPort, getCallbackPath } from '../../lib/port-detection.js';
 import { KNOWN_INTEGRATIONS } from '../../lib/constants.js';
 import type { Integration } from '../../lib/constants.js';
+import { detectNextJsRouterLayout } from '../../integrations/nextjs/utils.js';
 import type { DoctorOptions, FrameworkInfo } from '../types.js';
+
+/**
+ * A Pages-Router-only Next.js app with client-side authkit-react (the
+ * nextjs-pages integration). It has no callback route, middleware or server
+ * credentials, so the authkit-nextjs checks don't apply to it.
+ */
+export const NEXTJS_PAGES_AUTHKIT_REACT_VARIANT = 'pages-router-authkit-react';
+
+export function isNextjsPagesAuthKitReact(framework: FrameworkInfo): boolean {
+  return framework.name === 'Next.js' && framework.variant === NEXTJS_PAGES_AUTHKIT_REACT_VARIANT;
+}
 
 interface FrameworkConfig {
   package: string;
@@ -60,9 +72,11 @@ export async function checkFramework(options: DoctorOptions): Promise<FrameworkI
       let expectedCallbackPath: string | undefined;
       let detectedPort: number | undefined;
 
-      if (config.integration) {
-        expectedCallbackPath = getCallbackPath(config.integration);
-        detectedPort = detectPort(config.integration, options.installDir);
+      // The nextjs-pages setup signs in at the app root, not at /auth/callback.
+      const integration = variant === NEXTJS_PAGES_AUTHKIT_REACT_VARIANT ? 'nextjs-pages' : config.integration;
+      if (integration) {
+        expectedCallbackPath = getCallbackPath(integration);
+        detectedPort = detectPort(integration, options.installDir);
       }
 
       return {
@@ -95,6 +109,8 @@ async function detectNuxtVariant(options: DoctorOptions): Promise<string | undef
 }
 
 async function detectNextVariant(options: DoctorOptions): Promise<string> {
+  if (await usesPagesAuthKitReact(options.installDir)) return NEXTJS_PAGES_AUTHKIT_REACT_VARIANT;
+
   const appDir = join(options.installDir, 'app');
   const pagesDir = join(options.installDir, 'pages');
   const srcAppDir = join(options.installDir, 'src', 'app');
@@ -106,4 +122,13 @@ async function detectNextVariant(options: DoctorOptions): Promise<string> {
   if (hasAppDir && hasPagesDir) return 'hybrid';
   if (hasAppDir) return 'app-router';
   return 'pages-router';
+}
+
+/** Same split the installer makes: Pages Router alone, on authkit-react rather than authkit-nextjs. */
+async function usesPagesAuthKitReact(installDir: string): Promise<boolean> {
+  const packageJson = readPackageJson(installDir);
+  if (!packageJson) return false;
+  if (!hasPackageInstalled('@workos-inc/authkit-react', packageJson)) return false;
+  if (hasPackageInstalled('@workos-inc/authkit-nextjs', packageJson)) return false;
+  return (await detectNextJsRouterLayout(installDir)) === 'pages';
 }
