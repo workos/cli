@@ -117,6 +117,19 @@ describe('preflight-authkit', () => {
           expect(mockConfirm).not.toHaveBeenCalled();
         });
 
+        it('repeats the target and explicit URLs, but no credentials, in the opt-in command', async () => {
+          setStdinTTY(false);
+          const error = await assertInstallPreflight({
+            installDir: testDir,
+            redirectUri: 'https://app.example.test/',
+            homepageUrl: 'https://app.example.test/',
+          }).catch((e: unknown) => e as InstanceType<typeof InstallDeclinedError>);
+          const command = (error as InstanceType<typeof InstallDeclinedError>).recovery?.hints[0].command;
+          expect(command).toMatch(
+            / install --router pages --install-dir \S+ --redirect-uri https:\/\/app\.example\.test\/ --homepage-url https:\/\/app\.example\.test\/$/,
+          );
+        });
+
         // `--ci` is a plain flag: it does not change interaction mode.
         it('declines with the hints instead of prompting with --ci on a TTY', async () => {
           await expectPagesDecline({ installDir: testDir, ci: true });

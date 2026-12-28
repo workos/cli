@@ -207,7 +207,7 @@ export async function configureInstallEnvironment(
   const isJavascript = mod.config.metadata.language === 'javascript';
 
   if (integration === 'nextjs') {
-    assertSupportedNextJsRouter(await getNextJsRouter(installerOptions), installerOptions.installDir);
+    assertSupportedNextJsRouter(await getNextJsRouter(installerOptions), installerOptions);
     await assertNextjsSignInRouteAvailable(installerOptions.installDir);
   }
 

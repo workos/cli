@@ -25,16 +25,27 @@ export const NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE =
   'AuthKit for Next.js supports App Router only. This installer cannot configure Pages Router. ' +
   'Use an App Router project or follow the manual setup guide: https://workos.com/docs/authkit/nextjs';
 
+/** The flags a re-run needs to install into the same project with the same URLs. */
+export type NextJsPagesRerunTarget = Pick<InstallerOptions, 'installDir' | 'redirectUri' | 'homepageUrl'>;
+
 /** Next steps for a Pages-Router-only project that did not take the authkit-react setup. */
-export function nextjsPagesRouterRecovery(installDir: string): RecoveryHints {
-  // The re-run must target the same project when the installer was pointed away from cwd.
+export function nextjsPagesRouterRecovery({
+  installDir,
+  redirectUri,
+  homepageUrl,
+}: NextJsPagesRerunTarget): RecoveryHints {
+  // Repeat the target and URLs, never credentials. --install-dir only when it isn't cwd.
   const projectDir = resolve(installDir);
-  const target = projectDir === process.cwd() ? [] : ['--install-dir', projectDir];
+  const target = [
+    ...(projectDir === process.cwd() ? [] : ['--install-dir', projectDir]),
+    ...(redirectUri ? ['--redirect-uri', redirectUri] : []),
+    ...(homepageUrl ? ['--homepage-url', homepageUrl] : []),
+  ];
   return {
     hints: [
       {
         description:
-          'Set up client-side auth with @workos-inc/authkit-react instead. Re-run the installer with the opt-in flag.',
+          'Set up client-side auth with @workos-inc/authkit-react instead: re-run your original command with --router pages added.',
         command: formatWorkOSCommandArgs(['install', '--router', 'pages', ...target]),
       },
       {
@@ -47,12 +58,12 @@ export function nextjsPagesRouterRecovery(installDir: string): RecoveryHints {
 }
 
 /** The SDK uses App Router request/cookie APIs; Pages Router handlers are not compatible. */
-export function assertSupportedNextJsRouter(router: NextJsRouter, installDir: string): void {
+export function assertSupportedNextJsRouter(router: NextJsRouter, target: NextJsPagesRerunTarget): void {
   if (router !== NextJsRouter.PAGES_ROUTER) return;
   const message = NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE;
   // --json streams carry only the structured error.
   if (!isJsonMode()) ui.log.warn(message);
-  throw new InstallDeclinedError(message, 'unsupported_nextjs_router', nextjsPagesRouterRecovery(installDir));
+  throw new InstallDeclinedError(message, 'unsupported_nextjs_router', nextjsPagesRouterRecovery(target));
 }
 
 export type NextJsRouterLayout = 'app' | 'pages' | 'mixed' | 'none';

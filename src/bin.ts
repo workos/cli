@@ -3237,6 +3237,8 @@ async function runCli(): Promise<void> {
           installDir: argv.installDir ?? process.cwd(),
           force: argv.force,
           router: argv.router,
+          redirectUri: argv.redirectUri,
+          homepageUrl: argv.homepageUrl,
           ci: argv.ci,
         });
         warnDeprecatedInstallerGitFlags(argv);

@@ -58,7 +58,10 @@ export interface InstallPreflightResult {
 
 /** Reject known unsupported routers before credential provisioning can write files. */
 export async function assertInstallPreflight(
-  opts: Pick<InstallerOptions, 'installDir' | 'router'> & { force?: boolean; ci?: boolean },
+  opts: Pick<InstallerOptions, 'installDir' | 'router' | 'redirectUri' | 'homepageUrl'> & {
+    force?: boolean;
+    ci?: boolean;
+  },
 ): Promise<InstallPreflightResult> {
   const isNextjs = !!getPackageVersion('next', readPackageJson(opts.installDir) ?? {});
   let nextjsPages = false;
@@ -89,7 +92,7 @@ export async function assertInstallPreflight(
  * Without either, decline with the next steps.
  */
 export async function confirmNextjsPagesSetup(
-  opts: Pick<InstallerOptions, 'installDir' | 'router'> & { ci?: boolean },
+  opts: Pick<InstallerOptions, 'installDir' | 'router' | 'redirectUri' | 'homepageUrl'> & { ci?: boolean },
 ): Promise<void> {
   if (opts.router === 'pages') return;
 
@@ -97,7 +100,7 @@ export async function confirmNextjsPagesSetup(
     throw new InstallDeclinedError(
       NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE,
       'unsupported_nextjs_router',
-      nextjsPagesRouterRecovery(opts.installDir),
+      nextjsPagesRouterRecovery(opts),
     );
   };
 

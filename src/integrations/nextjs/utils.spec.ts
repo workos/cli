@@ -175,9 +175,9 @@ describe('assertSupportedNextJsRouter', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => setOutputMode('human'));
 
-  const declineFor = (installDir: string): unknown => {
+  const declineFor = (installDir: string, urls: { redirectUri?: string; homepageUrl?: string } = {}): unknown => {
     try {
-      assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER, installDir);
+      assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER, { installDir, ...urls });
     } catch (e) {
       return e;
     }
@@ -185,7 +185,7 @@ describe('assertSupportedNextJsRouter', () => {
   };
 
   it('allows App Router', () => {
-    expect(() => assertSupportedNextJsRouter(NextJsRouter.APP_ROUTER, process.cwd())).not.toThrow();
+    expect(() => assertSupportedNextJsRouter(NextJsRouter.APP_ROUTER, { installDir: process.cwd() })).not.toThrow();
   });
 
   it('declines Pages Router with recovery hints naming the authkit-react opt-in', () => {
@@ -206,9 +206,21 @@ describe('assertSupportedNextJsRouter', () => {
     expect(error.recovery.hints[0].command).toMatch(/ install --router pages --install-dir '\/tmp\/my site'$/);
   });
 
+  it('keeps explicit --redirect-uri and --homepage-url, and tells the user to repeat the original command', () => {
+    const error = declineFor(process.cwd(), {
+      redirectUri: 'https://app.example.test/',
+      homepageUrl: 'https://app.example.test/home page',
+    }) as { recovery: { hints: Array<{ command?: string; description: string }> } };
+    const [hint] = error.recovery.hints;
+    expect(hint.command).toMatch(
+      / install --router pages --redirect-uri https:\/\/app\.example\.test\/ --homepage-url 'https:\/\/app\.example\.test\/home page'$/,
+    );
+    expect(hint.description).toContain('re-run your original command with --router pages');
+  });
+
   it('keeps --json output to the structured error', () => {
     setOutputMode('json');
-    expect(() => assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER, process.cwd())).toThrow();
+    expect(() => assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER, { installDir: process.cwd() })).toThrow();
     expect(ui.log.warn).not.toHaveBeenCalled();
   });
 });
