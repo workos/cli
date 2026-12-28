@@ -73,6 +73,9 @@ const { setOutputMode } = await import('../utils/output.js');
 
 describe('resolveInstallCredentials', () => {
   const mockAuthenticate = vi.fn();
+  const resolve = (
+    options: { apiKey?: string; installDir?: string; skipAuth?: boolean; browserEnvOnly?: boolean } = {},
+  ) => resolveInstallCredentials({ authenticate: mockAuthenticate, browserEnvOnly: false, ...options });
   const originalEnv = process.env.WORKOS_API_KEY;
   // The default install dir is process.cwd(), and credential resolution now
   // reads the project's env file. Point cwd at an empty dir so these specs
@@ -104,14 +107,14 @@ describe('resolveInstallCredentials', () => {
   it('returns immediately when WORKOS_API_KEY env var is set', async () => {
     process.env.WORKOS_API_KEY = 'sk_test_env';
 
-    await resolveInstallCredentials(undefined, undefined, undefined, mockAuthenticate);
+    await resolve();
 
     expect(mockGetActiveEnvironment).not.toHaveBeenCalled();
     expect(mockAuthenticate).not.toHaveBeenCalled();
   });
 
   it('returns immediately when apiKey argument is provided', async () => {
-    await resolveInstallCredentials('sk_test_flag', undefined, undefined, mockAuthenticate);
+    await resolve({ apiKey: 'sk_test_flag' });
 
     expect(mockGetActiveEnvironment).not.toHaveBeenCalled();
     expect(mockAuthenticate).not.toHaveBeenCalled();
@@ -126,7 +129,7 @@ describe('resolveInstallCredentials', () => {
     });
     mockIsUnclaimedEnvironment.mockReturnValue(true);
 
-    await resolveInstallCredentials(undefined, undefined, undefined, mockAuthenticate);
+    await resolve();
 
     expect(mockAuthenticate).not.toHaveBeenCalled();
     expect(mockTryProvisionUnclaimedEnv).not.toHaveBeenCalled();
@@ -140,7 +143,7 @@ describe('resolveInstallCredentials', () => {
     mockIsUnclaimedEnvironment.mockReturnValue(false);
     mockGetAccessToken.mockReturnValue('access_token');
 
-    await resolveInstallCredentials(undefined, undefined, undefined, mockAuthenticate);
+    await resolve();
 
     expect(mockAuthenticate).not.toHaveBeenCalled();
   });
@@ -153,7 +156,7 @@ describe('resolveInstallCredentials', () => {
     mockIsUnclaimedEnvironment.mockReturnValue(false);
     mockGetAccessToken.mockReturnValue(null);
 
-    await resolveInstallCredentials(undefined, undefined, undefined, mockAuthenticate);
+    await resolve();
 
     expect(mockAuthenticate).toHaveBeenCalled();
   });
@@ -166,7 +169,7 @@ describe('resolveInstallCredentials', () => {
     mockIsUnclaimedEnvironment.mockReturnValue(false);
     mockGetAccessToken.mockReturnValue(null);
 
-    await resolveInstallCredentials(undefined, undefined, true, mockAuthenticate);
+    await resolve({ skipAuth: true });
 
     expect(mockAuthenticate).not.toHaveBeenCalled();
   });
@@ -175,7 +178,7 @@ describe('resolveInstallCredentials', () => {
     mockGetActiveEnvironment.mockReturnValue(null);
     mockTryProvisionUnclaimedEnv.mockResolvedValue(true);
 
-    await resolveInstallCredentials(undefined, '/test/dir', undefined, mockAuthenticate);
+    await resolve({ installDir: '/test/dir' });
 
     expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: '/test/dir', writeProjectEnv: true });
     expect(mockAuthenticate).not.toHaveBeenCalled();
@@ -185,7 +188,7 @@ describe('resolveInstallCredentials', () => {
     mockGetActiveEnvironment.mockReturnValue(null);
     mockTryProvisionUnclaimedEnv.mockResolvedValue(true);
 
-    await resolveInstallCredentials(undefined, '/test/dir', undefined, mockAuthenticate, { browserEnvOnly: true });
+    await resolve({ installDir: '/test/dir', browserEnvOnly: true });
 
     expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: '/test/dir', writeProjectEnv: false });
   });
@@ -194,7 +197,7 @@ describe('resolveInstallCredentials', () => {
     mockGetActiveEnvironment.mockReturnValue(null);
     mockTryProvisionUnclaimedEnv.mockResolvedValue(false);
 
-    await resolveInstallCredentials(undefined, '/test/dir', undefined, mockAuthenticate);
+    await resolve({ installDir: '/test/dir' });
 
     expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalled();
     expect(mockAuthenticate).toHaveBeenCalled();
@@ -204,7 +207,7 @@ describe('resolveInstallCredentials', () => {
     mockGetActiveEnvironment.mockReturnValue(null);
     mockTryProvisionUnclaimedEnv.mockResolvedValue(false);
 
-    await resolveInstallCredentials(undefined, undefined, true, mockAuthenticate);
+    await resolve({ skipAuth: true });
 
     expect(mockAuthenticate).not.toHaveBeenCalled();
   });
@@ -213,7 +216,7 @@ describe('resolveInstallCredentials', () => {
     mockGetActiveEnvironment.mockReturnValue(null);
     mockTryProvisionUnclaimedEnv.mockResolvedValue(true);
 
-    await resolveInstallCredentials(undefined, undefined, undefined, mockAuthenticate);
+    await resolve();
 
     expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: process.cwd(), writeProjectEnv: true });
   });
@@ -237,7 +240,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, 'package.json'), '{}');
       writeFileSync(join(projectDir, '.env.local'), 'WORKOS_API_KEY=sk_a\nWORKOS_CLIENT_ID=client_a\n');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockTryProvisionUnclaimedEnv).not.toHaveBeenCalled();
       expect(mockAuthenticate).toHaveBeenCalled();
@@ -246,7 +249,7 @@ describe('resolveInstallCredentials', () => {
     it('skips provisioning when .env has WORKOS_API_KEY and there is no package.json (non-JS project)', async () => {
       writeFileSync(join(projectDir, '.env'), 'WORKOS_API_KEY=sk_a\n');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockTryProvisionUnclaimedEnv).not.toHaveBeenCalled();
       expect(mockAuthenticate).toHaveBeenCalled();
@@ -256,7 +259,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, 'package.json'), '{}');
       writeFileSync(join(projectDir, '.env.local'), 'WORKOS_API_KEY=sk_a\n');
 
-      await resolveInstallCredentials(undefined, projectDir, true, mockAuthenticate);
+      await resolve({ installDir: projectDir, skipAuth: true });
 
       expect(mockTryProvisionUnclaimedEnv).not.toHaveBeenCalled();
       expect(mockAuthenticate).not.toHaveBeenCalled();
@@ -266,7 +269,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, 'package.json'), '{}');
       writeFileSync(join(projectDir, '.env.local'), 'DATABASE_URL=postgres://localhost/dev\n');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: projectDir, writeProjectEnv: true });
       expect(mockAuthenticate).not.toHaveBeenCalled();
@@ -275,7 +278,7 @@ describe('resolveInstallCredentials', () => {
     it('provisions when the project has no env file at all', async () => {
       writeFileSync(join(projectDir, 'package.json'), '{}');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: projectDir, writeProjectEnv: true });
     });
@@ -288,7 +291,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, 'package.json'), '{}');
       writeFileSync(join(projectDir, '.env'), 'WORKOS_API_KEY=sk_real\n');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockTryProvisionUnclaimedEnv).not.toHaveBeenCalled();
       expect(mockAuthenticate).toHaveBeenCalled();
@@ -298,7 +301,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, 'package.json'), '{}');
       writeFileSync(join(projectDir, '.env.development.local'), 'WORKOS_API_KEY=sk_real\n');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockTryProvisionUnclaimedEnv).not.toHaveBeenCalled();
       expect(mockAuthenticate).toHaveBeenCalled();
@@ -308,7 +311,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, 'package.json'), '{}');
       writeFileSync(join(projectDir, '.env.development'), 'WORKOS_API_KEY=sk_real\n');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockTryProvisionUnclaimedEnv).not.toHaveBeenCalled();
       expect(mockAuthenticate).toHaveBeenCalled();
@@ -319,7 +322,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, 'package.json'), '{}');
       writeFileSync(join(projectDir, '.env.local'), '  export WORKOS_API_KEY="sk_real"\n');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockTryProvisionUnclaimedEnv).not.toHaveBeenCalled();
       expect(mockAuthenticate).toHaveBeenCalled();
@@ -331,7 +334,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, '.env.development'), '# WORKOS_API_KEY=sk_commented_out\n');
       writeFileSync(join(projectDir, '.env'), 'NEXT_PUBLIC_URL=http://localhost:3000\n');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: projectDir, writeProjectEnv: true });
       expect(mockAuthenticate).not.toHaveBeenCalled();
@@ -343,7 +346,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, 'package.json'), '{}');
       writeFileSync(join(projectDir, '.env'), 'WORKOS_API_KEY=sk_real\n');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       const printed = mockUi.log.info.mock.calls.map((call) => String(call[0])).join('\n');
       // The file the key actually lives in, not the write target (.env.local here).
@@ -356,7 +359,7 @@ describe('resolveInstallCredentials', () => {
       writeFileSync(join(projectDir, '.env.local'), 'WORKOS_API_KEY=sk_real\n');
       setOutputMode('json');
 
-      await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
+      await resolve({ installDir: projectDir });
 
       expect(mockUi.log.info).not.toHaveBeenCalled();
       expect(mockAuthenticate).toHaveBeenCalled();

@@ -3239,7 +3239,11 @@ async function runCli(): Promise<void> {
           router: argv.router,
         });
         warnDeprecatedInstallerGitFlags(argv);
-        await resolveInstallCredentials(argv.apiKey, argv.installDir, argv.skipAuth, ensureAuthenticated, {
+        await resolveInstallCredentials({
+          apiKey: argv.apiKey,
+          installDir: argv.installDir,
+          skipAuth: argv.skipAuth,
+          authenticate: ensureAuthenticated,
           browserEnvOnly: nextjsPages,
         });
         const { handleInstall } = await import('./commands/install.js');
@@ -3493,7 +3497,9 @@ async function runCli(): Promise<void> {
           installDir: process.cwd(),
           force: argv.force,
         });
-        await resolveInstallCredentials(undefined, undefined, false, ensureAuthenticated, {
+        await resolveInstallCredentials({
+          skipAuth: false,
+          authenticate: ensureAuthenticated,
           browserEnvOnly: nextjsPages,
         });
 
