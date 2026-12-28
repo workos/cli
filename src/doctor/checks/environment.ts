@@ -59,13 +59,15 @@ export function checkEnvironment(options?: DoctorOptions, framework?: FrameworkI
   const projectEnv = options?.installDir ? loadProjectEnv(options.installDir) : {};
 
   // A browser-only app reads the NEXT_PUBLIC_ names, which Next.js inlines into client code.
-  const appEnvPrefix = framework && isNextjsPagesAuthKitReact(framework) ? 'NEXT_PUBLIC_' : '';
-  const clientIdVar = `${appEnvPrefix}WORKOS_CLIENT_ID`;
-  const redirectUriVar = `${appEnvPrefix}WORKOS_REDIRECT_URI`;
+  const browserOnly = framework !== undefined && isNextjsPagesAuthKitReact(framework);
 
   const apiKey = projectEnv.WORKOS_API_KEY ?? process.env.WORKOS_API_KEY ?? null;
-  const clientId = projectEnv[clientIdVar] ?? process.env[clientIdVar] ?? null;
-  const redirectUri = projectEnv[redirectUriVar] ?? process.env[redirectUriVar] ?? null;
+  const clientId = browserOnly
+    ? (projectEnv.NEXT_PUBLIC_WORKOS_CLIENT_ID ?? process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID ?? null)
+    : (projectEnv.WORKOS_CLIENT_ID ?? process.env.WORKOS_CLIENT_ID ?? null);
+  const redirectUri = browserOnly
+    ? (projectEnv.NEXT_PUBLIC_WORKOS_REDIRECT_URI ?? process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI ?? null)
+    : (projectEnv.WORKOS_REDIRECT_URI ?? process.env.WORKOS_REDIRECT_URI ?? null);
   const cookieDomain = projectEnv.WORKOS_COOKIE_DOMAIN ?? process.env.WORKOS_COOKIE_DOMAIN ?? null;
   const baseUrl = projectEnv.WORKOS_BASE_URL ?? process.env.WORKOS_BASE_URL ?? null;
 
