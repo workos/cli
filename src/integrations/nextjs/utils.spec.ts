@@ -218,6 +218,18 @@ describe('assertSupportedNextJsRouter', () => {
     expect(hint.description).toContain('re-run your original command with --router pages');
   });
 
+  it.each([
+    ['userinfo', 'https://user:synthetic-pass-123@app.example.test/about'],
+    ['a username alone', 'https://synthetic-pass-123@app.example.test/'],
+    ['an unparsable value', 'not a url synthetic-pass-123'],
+  ])('drops a URL with %s from the hint instead of echoing it', (_label, url) => {
+    const error = declineFor(process.cwd(), { redirectUri: url, homepageUrl: url });
+    expect(JSON.stringify(error)).not.toContain('synthetic-pass-123');
+    const [hint] = (error as { recovery: { hints: Array<{ command?: string; description: string }> } }).recovery.hints;
+    expect(hint.command).toMatch(/ install --router pages$/);
+    expect(hint.description).toContain('re-run your original command with --router pages');
+  });
+
   it('keeps --json output to the structured error', () => {
     setOutputMode('json');
     expect(() => assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER, { installDir: process.cwd() })).toThrow();

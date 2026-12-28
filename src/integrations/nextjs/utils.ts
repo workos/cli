@@ -28,6 +28,21 @@ export const NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE =
 /** The flags a re-run needs to install into the same project with the same URLs. */
 export type NextJsPagesRerunTarget = Pick<InstallerOptions, 'installDir' | 'redirectUri' | 'homepageUrl'>;
 
+/**
+ * A URL flag for the re-run command, or nothing when the URL can't be shown
+ * safely: userinfo (user:pass@) is a credential, and an unparsable value might
+ * hide one. The hint's description still says to repeat the original command.
+ */
+function urlFlag(flag: string, url: string | undefined): string[] {
+  if (!url) return [];
+  try {
+    const { username, password } = new URL(url);
+    return username || password ? [] : [flag, url];
+  } catch {
+    return [];
+  }
+}
+
 /** Next steps for a Pages-Router-only project that did not take the authkit-react setup. */
 export function nextjsPagesRouterRecovery({
   installDir,
@@ -38,8 +53,8 @@ export function nextjsPagesRouterRecovery({
   const projectDir = resolve(installDir);
   const target = [
     ...(projectDir === process.cwd() ? [] : ['--install-dir', projectDir]),
-    ...(redirectUri ? ['--redirect-uri', redirectUri] : []),
-    ...(homepageUrl ? ['--homepage-url', homepageUrl] : []),
+    ...urlFlag('--redirect-uri', redirectUri),
+    ...urlFlag('--homepage-url', homepageUrl),
   ];
   return {
     hints: [

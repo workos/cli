@@ -143,6 +143,21 @@ else
   fail "install --json Pages Router decline (exit $code, stdout: $out): $err"
 fi
 
+# A URL credential in a flag must never be echoed back in the opt-in hint.
+out=$("$BIN" install --install-dir "$pages_project" --redirect-uri 'https://user:smoke-secret-7@app.example.test/' \
+  --json --insecure-storage 2>"$SANDBOX/pages-userinfo-err")
+code=$?
+err=$(cat "$SANDBOX/pages-userinfo-err")
+case "$out$err" in
+  *smoke-secret-7*) leaked=1 ;;
+  *) leaked=0 ;;
+esac
+if [ "$code" -eq 1 ] && [ "$leaked" -eq 0 ] && [ -z "$out" ]; then
+  pass "install --json Pages Router decline does not echo URL credentials"
+else
+  fail "install --json Pages Router decline leaked or failed (exit $code, stdout: $out): $err"
+fi
+
 # A pre-existing sign-in page must not be overwritten by a route handler.
 signin_project="$SANDBOX/signin-project"
 mkdir -p "$signin_project/src/app/(auth)/sign-in"
