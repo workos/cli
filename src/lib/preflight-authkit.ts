@@ -58,7 +58,7 @@ export interface InstallPreflightResult {
 
 /** Reject known unsupported routers before credential provisioning can write files. */
 export async function assertInstallPreflight(
-  opts: Pick<InstallerOptions, 'installDir' | 'router'> & { force?: boolean },
+  opts: Pick<InstallerOptions, 'installDir' | 'router'> & { force?: boolean; ci?: boolean },
 ): Promise<InstallPreflightResult> {
   const isNextjs = !!getPackageVersion('next', readPackageJson(opts.installDir) ?? {});
   let nextjsPages = false;
@@ -88,7 +88,9 @@ export async function assertInstallPreflight(
  * needs consent: one prompt for a human, the explicit flag everywhere else.
  * Without either, decline with the next steps.
  */
-export async function confirmNextjsPagesSetup(opts: Pick<InstallerOptions, 'installDir' | 'router'>): Promise<void> {
+export async function confirmNextjsPagesSetup(
+  opts: Pick<InstallerOptions, 'installDir' | 'router'> & { ci?: boolean },
+): Promise<void> {
   if (opts.router === 'pages') return;
 
   const decline = () => {
@@ -102,12 +104,12 @@ export async function confirmNextjsPagesSetup(opts: Pick<InstallerOptions, 'inst
   // An explicit --router app asked for AuthKit for Next.js, which this project can't use.
   if (opts.router === 'app') decline();
 
-  // `--json` on a real TTY leaves interaction mode human, so check both: a
-  // prompt would write plain text into the JSON stream. Interaction mode
-  // looks at stdout and stderr only, so without a terminal on stdin (piped or
-  // </dev/null) nobody can answer: decline with the hints rather than fail on
-  // a generic prompt error.
-  if (!isPromptAllowed() || isJsonMode() || !process.stdin.isTTY) decline();
+  // `--json` and `--ci` on a real TTY leave interaction mode human, so check
+  // them too: a prompt would write plain text into the JSON stream or block a
+  // CI run. Interaction mode looks at stdout and stderr only, so without a
+  // terminal on stdin (piped or </dev/null) nobody can answer: decline with
+  // the hints rather than fail on a generic prompt error.
+  if (opts.ci || !isPromptAllowed() || isJsonMode() || !process.stdin.isTTY) decline();
 
   const proceed = await ui.confirm({
     message:
@@ -126,7 +128,11 @@ export async function confirmNextjsPagesSetup(opts: Pick<InstallerOptions, 'inst
  * Must be called BEFORE credential resolution — provisioning writes the env
  * file, so a guard that runs afterwards is no guard at all.
  */
-export async function assertNoExistingAuthKit(opts: { installDir: string; force?: boolean }): Promise<void> {
+export async function assertNoExistingAuthKit(opts: {
+  installDir: string;
+  force?: boolean;
+  ci?: boolean;
+}): Promise<void> {
   if (opts.force) return;
 
   const found = detectExistingAuthKit(opts.installDir);
@@ -138,8 +144,8 @@ export async function assertNoExistingAuthKit(opts: { installDir: string; force?
   // interaction mode human (so isPromptAllowed() is still true) while output is
   // machine-readable, so it has to be excluded too — otherwise the prompt below
   // writes plain text into the JSON stream and fails as `prompt_unavailable`
-  // instead of `authkit_already_installed`.
-  if (!isPromptAllowed() || isJsonMode()) {
+  // instead of `authkit_already_installed`. `--ci` leaves the mode human too.
+  if (opts.ci || !isPromptAllowed() || isJsonMode()) {
     exitWithError({
       code: 'authkit_already_installed',
       message:

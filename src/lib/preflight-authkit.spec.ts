@@ -117,6 +117,12 @@ describe('preflight-authkit', () => {
           expect(mockConfirm).not.toHaveBeenCalled();
         });
 
+        // `--ci` is a plain flag: it does not change interaction mode.
+        it('declines with the hints instead of prompting with --ci on a TTY', async () => {
+          await expectPagesDecline({ installDir: testDir, ci: true });
+          expect(mockConfirm).not.toHaveBeenCalled();
+        });
+
         it('still declines --router app, even with --force', async () => {
           await expectPagesDecline({ installDir: testDir, router: 'app', force: true });
           expect(mockConfirm).not.toHaveBeenCalled();
@@ -373,6 +379,15 @@ describe('preflight-authkit', () => {
       setInteractionMode({ mode: 'ci', source: 'ci_env' });
 
       await expect(assertNoExistingAuthKit({ installDir: testDir })).rejects.toBeInstanceOf(CliExit);
+    });
+
+    it('refuses without prompting with --ci on a TTY (interaction mode human)', async () => {
+      writePackageJson(testDir, { '@workos-inc/authkit-remix': '^1.0.0' });
+      setInteractionMode({ mode: 'human', source: 'default' });
+
+      const error = await assertNoExistingAuthKit({ installDir: testDir, ci: true }).catch((e: unknown) => e);
+      expect((error as InstanceType<typeof CliExit>).context?.errorCode).toBe('authkit_already_installed');
+      expect(mockConfirm).not.toHaveBeenCalled();
     });
 
     it('returns without throwing when force is set in non-interactive mode', async () => {
