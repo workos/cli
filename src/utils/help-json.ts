@@ -1315,7 +1315,7 @@ const commands: CommandSchema[] = [
       },
       {
         name: 'get',
-        description: 'Get an invitation (searches the most recent invitations)',
+        description: 'Get an invitation by ID (dashboard login searches the most recent invitations)',
         positionals: [{ name: 'id', type: 'string', description: 'Invitation ID', required: true }],
         options: [environmentIdOpt],
       },

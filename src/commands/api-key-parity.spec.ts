@@ -681,7 +681,10 @@ describe('resource command --json parity, session vs API key', () => {
     expectParity(
       'invitation',
       await viaSession(router, () => runInvitationGet('invitation_1')),
-      await viaApiKey(routes, () => runInvitationGet('invitation_1')),
+      await viaApiKey(
+        { 'GET /user_management/invitations/invitation_1': REST_INVITE, 'GET /organizations/org_1': REST_ORG },
+        () => runInvitationGet('invitation_1'),
+      ),
     );
   });
 
@@ -949,7 +952,9 @@ describe('resource command --json parity, session vs API key', () => {
       }),
       () => runOrgDomainGet('dom_1', {}),
     );
-    const apiKey = await viaApiKey({ 'GET /organizations': restList([REST_ORG]) }, () => runOrgDomainGet('dom_1', {}));
+    const apiKey = await viaApiKey({ 'GET /organization_domains/dom_1': REST_ORG.domains[0] }, () =>
+      runOrgDomainGet('dom_1', {}),
+    );
     // The DNS challenge (`workos-verify=abc123`) comes through; only the capture flag has no REST source.
     expectParity('org-domain', session, apiKey, ['domainCaptureEnabled']);
     expect(apiKey).toMatchObject({
@@ -1089,12 +1094,37 @@ describe('apiKeyParityDiffs, the shared session-vs-key parity gate', () => {
     expect(
       apiKeyParityDiffs('organization', org, { id: 'org_1', metadata: { before: 'changed', after: 'v2' } }),
     ).toEqual([
-      'metadata.before: session="v1" apiKey="changed"',
+      'metadata.before: session=[REDACTED] apiKey=[REDACTED]',
       'metadata.pagination: present only on the session side',
     ]);
     expect(apiKeyParityDiffs('organization', [org], [{ ...org, metadata: { ...org.metadata, after: null } }])).toEqual([
-      'metadata.after: session="v2" apiKey=null',
+      'metadata.after: session=[REDACTED] apiKey=[REDACTED]',
     ]);
+  });
+
+  it('reports sensitive parity mismatches without logging either value', () => {
+    const secret = 'sensitive-value';
+    const input = {
+      secret,
+      accessToken: secret,
+      password: secret,
+      apiKey: secret,
+      authorization: secret,
+      cookie: secret,
+      metadata: { nested: secret },
+      data: { arbitrary: secret },
+      name: 'sk_test_unrelated_secret',
+    };
+    const diffs = apiKeyParityDiffs(
+      'event',
+      input,
+      JSON.parse(
+        JSON.stringify(input).replaceAll(secret, 'private-value').replaceAll('sk_test_unrelated_secret', 'normal'),
+      ),
+    );
+    expect(diffs).toHaveLength(9);
+    expect(diffs.join('\n')).not.toMatch(/sensitive-value|private-value|sk_test_unrelated_secret/);
+    expect(diffs.join('\n')).toContain('data.arbitrary: session=[REDACTED]');
   });
 
   it('rejects a lost email, a lost ID and a casing-only difference with an API key', () => {

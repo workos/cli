@@ -35,6 +35,7 @@ import {
 } from './utils/output.js';
 import ui, { PromptUnavailableError } from './utils/ui.js';
 import { getApiBaseUrlSource } from './lib/api-key.js';
+import { hasResourceApiKeyFlag, setResourceApiKeyFlag } from './lib/resource-auth.js';
 import { registerSubcommand } from './utils/register-subcommand.js';
 // Slot names drive both the positional `choices` and its help text, so the
 // accepted values can never drift from the asset table.
@@ -157,14 +158,6 @@ const resourceApiKeyOption = {
     describe: 'WorkOS API key (runs the command with this key instead of your dashboard login)',
   },
 } as const;
-
-/** Add `--api-key` to a resource command group and hand it to the auth selector. */
-function withResourceApiKey<T>(yargs: Argv<T>): void {
-  yargs.options(resourceApiKeyOption).middleware(async (argv) => {
-    const { setResourceApiKeyFlag } = await import('./lib/resource-auth.js');
-    setResourceApiKeyFlag(argv.apiKey as string | undefined);
-  });
-}
 
 /** Shared insecure-storage option for commands that access credentials */
 const insecureStorageOption = {
@@ -320,6 +313,14 @@ async function runCli(): Promise<void> {
   let commandName = 'root';
   const flags = extractUserFlags(rawArgs);
 
+  // Only the selected command's builder runs. Use the same scope for key
+  // validation, destination reporting, and dispatch, including aliases.
+  let resourceCommand = false;
+  function withResourceApiKey<T>(yargs: Argv<T>): void {
+    resourceCommand = true;
+    yargs.options(resourceApiKeyOption);
+  }
+
   const parser = yargs(rawArgs)
     .scriptName('workos')
     .parserConfiguration({ 'populate--': true })
@@ -366,6 +367,7 @@ async function runCli(): Promise<void> {
     .middleware((argv) => {
       const commandParts = (argv._ as string[]) || [];
       commandName = resolveCanonicalName(commandParts);
+      if (resourceCommand) setResourceApiKeyFlag(argv.apiKey);
     })
     .middleware((argv) => {
       // Surface a non-prod API base URL once per command, human mode only.
@@ -375,7 +377,9 @@ async function runCli(): Promise<void> {
       // `--help` / `--version`); there is no API call to attribute it to.
       // outputApiBaseUrlIndicator no-ops when the base URL is the prod default.
       if (isJsonMode() || String(argv._?.[0] ?? '') === '') return;
-      outputApiBaseUrlIndicator(getApiBaseUrlSource());
+      const ignoreProfile =
+        resourceCommand && (hasResourceApiKeyFlag() || (argv._[0] !== 'branding' && !!process.env.WORKOS_API_KEY));
+      outputApiBaseUrlIndicator(getApiBaseUrlSource({ ignoreProfile }));
     })
     .middleware((argv) => {
       // First-run, stderr-only notice that telemetry is being collected.
@@ -2001,7 +2005,7 @@ async function runCli(): Promise<void> {
       registerSubcommand(
         yargs,
         'get <id>',
-        'Get an invitation (searches the most recent invitations)',
+        'Get an invitation by ID (dashboard login searches the most recent invitations)',
         (y) =>
           y
             .positional('id', { type: 'string', demandOption: true, describe: 'Invitation ID' })

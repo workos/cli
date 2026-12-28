@@ -17,7 +17,10 @@ import {
   encode,
   listEnvelope,
   num,
-  orNull,
+  NOT_FOUND,
+  orNotFound,
+  readOrNull,
+  requireBody,
   restOrder,
   str,
 } from './context.js';
@@ -81,7 +84,7 @@ async function membershipNode(ctx: ApiKeyContext, membership: RestMembership) {
 const membershipKey = (organizationId: unknown, userId: unknown) => `${String(organizationId)}\u0000${String(userId)}`;
 
 async function readMembership(ctx: ApiKeyContext, id: string): Promise<RestMembership | null> {
-  const membership = await orNull(
+  const membership = await readOrNull(
     ctx.request<RestMembership>({ method: 'GET', path: `/user_management/organization_memberships/${encode(id)}` }),
   );
   if (membership) ctx.membershipIds.set(membershipKey(membership.organization_id, membership.user_id), membership.id);
@@ -89,8 +92,8 @@ async function readMembership(ctx: ApiKeyContext, id: string): Promise<RestMembe
 }
 
 async function organizationExists(ctx: ApiKeyContext, organizationId: string): Promise<boolean> {
-  const org = await orNull(ctx.request({ method: 'GET', path: `/organizations/${encode(organizationId)}` }));
-  return org !== null;
+  const org = await orNotFound(ctx.request({ method: 'GET', path: `/organizations/${encode(organizationId)}` }));
+  return org !== NOT_FOUND;
 }
 
 /** Resolve only a role ID that the organization can actually assign by slug. */
@@ -121,6 +124,13 @@ async function invitationNode(ctx: ApiKeyContext, invitation: RestInvitation) {
   };
 }
 
+export async function getInvitation(ctx: ApiKeyContext, id: string) {
+  const invitation = requireBody(
+    await ctx.request<RestInvitation>({ method: 'GET', path: `/user_management/invitations/${encode(id)}` }),
+  );
+  return invitationNode(ctx, invitation);
+}
+
 function listInvitations(ctx: ApiKeyContext, variables: Record<string, unknown>, organizationId?: string) {
   return ctx.request<WorkOSListResponse<RestInvitation>>({
     method: 'GET',
@@ -139,12 +149,10 @@ function listInvitations(ctx: ApiKeyContext, variables: Record<string, unknown>,
 
 /** Membership state change endpoints share one not-found contract. */
 async function setMembershipState(ctx: ApiKeyContext, id: unknown, action: 'deactivate' | 'reactivate') {
-  const result = await orNull(
-    ctx
-      .request({ method: 'PUT', path: `/user_management/organization_memberships/${encode(String(id))}/${action}` })
-      .then(() => true),
+  const result = await orNotFound(
+    ctx.request({ method: 'PUT', path: `/user_management/organization_memberships/${encode(String(id))}/${action}` }),
   );
-  return result
+  return result !== NOT_FOUND
     ? `UserlandUserOrganizationMembership${action === 'deactivate' ? 'Deactivated' : 'Reactivated'}`
     : 'UserlandUserOrganizationMembershipNotFound';
 }
@@ -238,18 +246,20 @@ export const membershipOperations: Record<string, ApiKeyOperation> = {
     if (!slug) {
       return { updateRoleOnOrganizationMembership: { __typename: 'RoleNotFound', roleId: input.roleId } };
     }
-    const updated = await orNull(
+    const updated = await orNotFound(
       ctx.request<RestMembership>({
         method: 'PUT',
         path: `/user_management/organization_memberships/${encode(current.id)}`,
         body: { role_slug: slug },
       }),
     );
-    if (!updated) return notFound;
+    if (updated === NOT_FOUND) return notFound;
+    const saved = updated ?? (await readMembership(ctx, current.id));
+    if (!saved) return notFound;
     return {
       updateRoleOnOrganizationMembership: {
         __typename: 'RoleOnOrganizationMembershipUpdated',
-        organizationMembership: await membershipNode(ctx, updated),
+        organizationMembership: await membershipNode(ctx, saved),
       },
     };
   },
@@ -271,15 +281,13 @@ export const membershipOperations: Record<string, ApiKeyOperation> = {
           limit: 1,
         },
       });
-      membershipId = page?.data?.[0]?.id;
+      membershipId = requireBody(page).data[0]?.id;
     }
     const removed =
       membershipId &&
-      (await orNull(
-        ctx
-          .request({ method: 'DELETE', path: `/user_management/organization_memberships/${encode(membershipId)}` })
-          .then(() => true),
-      ));
+      (await orNotFound(
+        ctx.request({ method: 'DELETE', path: `/user_management/organization_memberships/${encode(membershipId)}` }),
+      )) !== NOT_FOUND;
     return {
       removeUserlandUserFromOrganization: {
         __typename: removed ? 'UserlandUserRemovedFromOrganization' : 'UserlandUserOrganizationMembershipNotFound',
@@ -353,31 +361,34 @@ export const membershipOperations: Record<string, ApiKeyOperation> = {
 
   async revokeUserlandUserInvite(variables, ctx) {
     const { userlandUserInviteId: id } = (variables.input ?? {}) as { userlandUserInviteId?: string };
-    const invitation = await orNull(
+    const invitation = await orNotFound(
       ctx.request<RestInvitation>({
         method: 'POST',
         path: `/user_management/invitations/${encode(String(id))}/revoke`,
       }),
     );
     return {
-      revokeUserlandUserInvite: invitation
-        ? { __typename: 'UserlandUserInviteRevoked', userlandUserInvite: { id: invitation.id ?? id } }
-        : { __typename: 'UserlandUserInviteNotFound' },
+      revokeUserlandUserInvite:
+        invitation !== NOT_FOUND
+          ? { __typename: 'UserlandUserInviteRevoked', userlandUserInvite: { id: invitation?.id ?? id } }
+          : { __typename: 'UserlandUserInviteNotFound' },
     };
   },
 
   async resendUserlandUserInvite(variables, ctx) {
     const { userlandUserInviteId: id } = (variables.input ?? {}) as { userlandUserInviteId?: string };
-    const invitation = await orNull(
+    const invitation = await orNotFound(
       ctx.request<RestInvitation>({
         method: 'POST',
         path: `/user_management/invitations/${encode(String(id))}/resend`,
+        body: {},
       }),
     );
     return {
-      resendUserlandUserInvite: invitation
-        ? { __typename: 'UserlandUserInviteResent', userlandUserInvite: { id: invitation.id ?? id } }
-        : { __typename: 'UserlandUserInviteNotFound' },
+      resendUserlandUserInvite:
+        invitation !== NOT_FOUND
+          ? { __typename: 'UserlandUserInviteResent', userlandUserInvite: { id: invitation?.id ?? id } }
+          : { __typename: 'UserlandUserInviteNotFound' },
     };
   },
 };

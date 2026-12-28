@@ -59,11 +59,11 @@ export interface ResolvedApiBaseUrl {
  * typo fails loudly instead of surfacing as an opaque `new URL()` TypeError
  * deep in a command.
  */
-export function getApiBaseUrlSource(): ResolvedApiBaseUrl {
+export function getApiBaseUrlSource(options: { ignoreProfile?: boolean } = {}): ResolvedApiBaseUrl {
   const override = apiUrlOverride();
   if (override) return override;
 
-  const activeEnv = getActiveEnvironment();
+  const activeEnv = options.ignoreProfile ? undefined : getActiveEnvironment();
   if (activeEnv?.endpoint) {
     return { baseUrl: activeEnv.endpoint, source: 'profile', via: activeEnv.name };
   }
@@ -73,10 +73,9 @@ export function getApiBaseUrlSource(): ResolvedApiBaseUrl {
 
 /** A profile endpoint belongs only to the credential stored in that profile. */
 export function resolveResourceApiBaseUrl(profileEndpoint?: string): string {
-  return (
-    apiUrlOverride()?.baseUrl ??
-    (profileEndpoint ? normalizeApiBaseUrl(profileEndpoint, 'Profile endpoint') : DEFAULT_BASE_URL)
-  );
+  const resolved = getApiBaseUrlSource({ ignoreProfile: true });
+  if (resolved.source === 'env' || !profileEndpoint) return resolved.baseUrl;
+  return normalizeApiBaseUrl(profileEndpoint, 'Profile endpoint');
 }
 
 function apiUrlOverride(): ResolvedApiBaseUrl | undefined {

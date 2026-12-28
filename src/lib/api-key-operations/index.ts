@@ -64,6 +64,15 @@ export async function executeApiKeyOperation<T>(
   return withApiKey(ctx, (context) => operation(variables ?? {}, context) as Promise<T>);
 }
 
+function redactDetails(value: unknown, redact: ApiKeyContext['redact']): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map((entry) => redactDetails(entry, redact));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [redact(key), redactDetails(entry, redact)]));
+  }
+  return value;
+}
+
 /**
  * Run REST calls with an API key under the same structured-error contract as
  * {@link executeApiKeyOperation}. For the few commands whose REST semantics
@@ -75,21 +84,27 @@ export async function withApiKey<T>(ctx: ApiKeyContext, run: (ctx: ApiKeyContext
   } catch (error) {
     // An adapter's own structured exit is already reported.
     if (error instanceof CliExit) throw error;
-    // Adapters turn the 404s a command reports itself into its not-found
-    // result; any other 404 keeps the API's own message ("Organization not
-    // found: 'org_…'"), which names the missing thing.
-    if (error instanceof WorkOSApiError && error.statusCode === 404) {
-      exitWithError({
-        code: 'not_found',
-        message: error.message || 'Not found.',
-        apiContext: { status: 404, code: error.code ?? 'not_found' },
-      });
+    // Proxies can echo request headers in messages and nested validation details.
+    if (error instanceof WorkOSApiError) {
+      const message = ctx.redact(error.message);
+      const code = typeof error.code === 'string' ? ctx.redact(error.code) : undefined;
+      if (error.statusCode === 404) {
+        exitWithError({
+          code: 'not_found',
+          message: message || 'Not found.',
+          apiContext: { status: 404, code: code ?? 'not_found' },
+        });
+      }
+      const details = redactDetails(error.errors, ctx.redact) as WorkOSApiError['errors'];
+      return handleApiError(new WorkOSApiError(message, error.statusCode, code, details));
     }
-    return handleApiError(error);
+    return handleApiError(new Error(ctx.redact(error instanceof Error ? error.message : String(error))));
   }
 }
 
 export { exitApiKeyUnsupported, apiKeyUnsupportedMessage } from './context.js';
 export { changeFlagTarget } from './platform.js';
+export { getInvitation } from './memberships.js';
+export { getOrganizationDomain } from './organizations.js';
 export { changeRolePermission } from './rbac.js';
 export { addConfigEntry, setHomepageUrl } from './app-config.js';

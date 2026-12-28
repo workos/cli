@@ -18,7 +18,10 @@ import {
   listAll,
   listEnvelope,
   num,
-  orNull,
+  NOT_FOUND,
+  orNotFound,
+  readOrNull,
+  requireBody,
   restOrder,
   str,
 } from './context.js';
@@ -182,7 +185,9 @@ export const userOperations: Record<string, ApiKeyOperation> = {
 
   async userlandUser(variables, ctx) {
     const id = String(variables.id);
-    const user = await orNull(ctx.request<RestUser>({ method: 'GET', path: `/user_management/users/${encode(id)}` }));
+    const user = await readOrNull(
+      ctx.request<RestUser>({ method: 'GET', path: `/user_management/users/${encode(id)}` }),
+    );
     if (!user) return { userlandUser: null };
     const [identities, factors] = await Promise.all([
       identitiesFor(ctx, id),
@@ -211,14 +216,10 @@ export const userOperations: Record<string, ApiKeyOperation> = {
     if (input.email !== undefined) body.email = input.email;
     if (input.locale !== undefined) body.locale = input.locale;
     if (input.externalId !== undefined) body.external_id = input.externalId;
-    const user = await orNull(
-      ctx.request<RestUser>({
-        method: 'PUT',
-        path: `/user_management/users/${encode(String(input.userlandUserId))}`,
-        body,
-      }),
-    );
-    if (!user) return { updateUserlandUser: { __typename: 'UserlandUserNotFound' } };
+    const path = `/user_management/users/${encode(String(input.userlandUserId))}`;
+    const updated = await orNotFound(ctx.request<RestUser | null>({ method: 'PUT', path, body }));
+    if (updated === NOT_FOUND) return { updateUserlandUser: { __typename: 'UserlandUserNotFound' } };
+    const user = updated ?? requireBody(await ctx.request<RestUser>({ method: 'GET', path }));
     return {
       updateUserlandUser: {
         __typename: 'UserlandUserUpdated',
@@ -234,19 +235,19 @@ export const userOperations: Record<string, ApiKeyOperation> = {
 
   async deleteUserlandUser(variables, ctx) {
     const { userlandUserId } = (variables.input ?? {}) as { userlandUserId?: unknown };
-    const deleted = await orNull(
-      ctx
-        .request({ method: 'DELETE', path: `/user_management/users/${encode(String(userlandUserId))}` })
-        .then(() => true),
+    const deleted = await orNotFound(
+      ctx.request({ method: 'DELETE', path: `/user_management/users/${encode(String(userlandUserId))}` }),
     );
-    return { deleteUserlandUser: { __typename: deleted ? 'UserlandUserDeleted' : 'UserlandUserNotFound' } };
+    return {
+      deleteUserlandUser: { __typename: deleted !== NOT_FOUND ? 'UserlandUserDeleted' : 'UserlandUserNotFound' },
+    };
   },
 
   // --- session ------------------------------------------------------------------
 
   async userlandSessions(variables, ctx) {
     const userId = String(variables.userId);
-    const page = await orNull(
+    const page = await readOrNull(
       ctx.request<WorkOSListResponse<RestSession>>({
         method: 'GET',
         path: `/user_management/users/${encode(userId)}/sessions`,
@@ -265,11 +266,9 @@ export const userOperations: Record<string, ApiKeyOperation> = {
 
   async revokeUserlandSession(variables, ctx) {
     const { sessionId } = (variables.input ?? {}) as { sessionId?: unknown };
-    const revoked = await orNull(
-      ctx
-        .request({ method: 'POST', path: '/user_management/sessions/revoke', body: { session_id: sessionId } })
-        .then(() => true),
+    const revoked = await orNotFound(
+      ctx.request({ method: 'POST', path: '/user_management/sessions/revoke', body: { session_id: sessionId } }),
     );
-    return { revokeUserlandSession: revoked ? { sessionId } : null };
+    return { revokeUserlandSession: revoked !== NOT_FOUND ? { sessionId } : null };
   },
 };

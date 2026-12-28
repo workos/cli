@@ -313,7 +313,7 @@ The first available credential wins: `--api-key`, then `WORKOS_API_KEY`, then th
 
 With a dashboard login, commands target the active environment by default. Pass `--environment-id <id>` to override it for one invocation. Access tokens refresh automatically while the session is valid. An expired session that cannot be refreshed exits with code 4.
 
-`branding`, `team`, `project`, `environment`, and `whoami` require a dashboard login. If an API key is selected for `branding`, the command returns `api_key_unsupported`.
+`branding`, `team`, `project`, `environment`, and `whoami` require a dashboard login. `branding` uses your saved login even if `WORKOS_API_KEY` is set. Passing `--api-key` explicitly returns `api_key_unsupported`.
 
 The remaining commands (`connection`, `directory`, `audit-log`, `api-key`, `vault`) still use the REST plane, as does the raw escape hatch `workos api`. Those resolve an API key via: `--api-key` flag → `WORKOS_API_KEY` env var → active environment's stored key.
 

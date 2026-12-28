@@ -24,6 +24,7 @@
  */
 
 import { createContext } from './api-key-operations/context.js';
+import { hasCredentials } from './credentials.js';
 import { requireCommandToken } from './command-auth.js';
 import { dashboardGraphqlRequest, dashboardGraphqlUpload, type DashboardUploadFile } from './dashboard-graphql.js';
 import { resolveEnvironmentTarget } from './environment-target.js';
@@ -31,6 +32,7 @@ import { getOperation, resolveExecutableDocument, reportDashboardError } from '.
 import type { CatalogOperation } from '../catalog/catalog-types.js';
 import {
   API_KEY_ENVIRONMENT_ID,
+  hasResourceApiKeyFlag,
   isApiKeyAuth,
   resolveResourceApiKey,
   type ApiKeyAuth,
@@ -162,7 +164,9 @@ export async function runEnvScopedOperation<T>(
   const { token, environmentId } = await resolveEnvScopedAuth({
     environmentId: options.environmentId,
     forMutation: options.forMutation ?? op.kind === 'mutation',
-    sessionOnly: SESSION_ONLY_OPERATIONS.has(opName),
+    sessionOnly:
+      SESSION_ONLY_OPERATIONS.has(opName) ||
+      (opName === 'environmentAppBranding' && !hasResourceApiKeyFlag() && hasCredentials()),
   });
   const data = await executeDashboardOperation<T>(op, {
     token,

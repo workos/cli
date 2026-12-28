@@ -102,7 +102,14 @@ function runCli(
   return new Promise((resolve) => {
     const child = spawn(
       'bun',
-      ['--preload', forceInsecureStorageImport, binPath, ...args, '--json', '--insecure-storage'],
+      [
+        '--preload',
+        forceInsecureStorageImport,
+        binPath,
+        ...args,
+        ...(env.WORKOS_FORCE_TTY ? [] : ['--json']),
+        '--insecure-storage',
+      ],
       {
         // An empty cwd: nothing for Bun to auto-load from a .env file.
         cwd: home,
@@ -137,6 +144,52 @@ function runCli(
 }
 
 describe('--api-key through the real command line', () => {
+  it.each([[''], ['   '], ['first', '--api-key', 'second']])(
+    'rejects empty or repeated --api-key (%s) without fallback',
+    async (...values) => {
+      const result = await runCli(['organization', 'get', 'org_1', '--api-key', ...values], {
+        WORKOS_API_KEY: 'sk_test_fallback',
+      });
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.stderr.trim().split('\n').pop()!)).toMatchObject({
+        error: { code: 'invalid_argument' },
+      });
+      expect(orgAuth()).toEqual([]);
+    },
+  );
+
+  it.each(['flag', 'env'])(
+    'does not advertise a profile endpoint for a %s key in human mode',
+    async (source) => {
+      writeFileSync(
+        join(home, '.workos', 'config.json'),
+        JSON.stringify({
+          activeEnvironment: 'sandbox',
+          environments: { sandbox: { name: 'sandbox', type: 'sandbox', endpoint: 'http://127.0.0.1:1/' } },
+        }),
+      );
+      // The conflicting environment flag stops the command before it can leave the machine.
+      const args = ['org', 'get', 'org_1', '--environment-id', 'env_1'];
+      if (source === 'flag') args.push('--api-key', 'sk_test_flag');
+      const env = {
+        WORKOS_MODE: undefined,
+        WORKOS_FORCE_TTY: '1',
+        WORKOS_API_KEY: source === 'env' ? 'sk_test_env' : '',
+        WORKOS_API_URL: '',
+      };
+      const result = await runCli(args, env);
+      expect(result.stderr).toContain('--environment-id cannot be combined');
+      expect(result.stderr).not.toContain('127.0.0.1:1/');
+      const override = await runCli(args, { ...env, WORKOS_API_URL: baseUrl });
+      expect(override.stderr).toContain(baseUrl);
+      if (source === 'env') {
+        const branding = await runCli(['branding', 'get'], env);
+        expect(branding.stderr).toContain('127.0.0.1:1/');
+      }
+    },
+    30_000,
+  );
+
   it('sends the --api-key flag over WORKOS_API_KEY and the unclaimed profile with an API key', async () => {
     const result = await runCli(['organization', 'get', 'org_1', '--api-key', 'sk_test_flag'], {
       WORKOS_API_KEY: 'sk_test_env',

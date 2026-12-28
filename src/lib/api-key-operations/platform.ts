@@ -15,9 +15,13 @@ import {
   type ApiKeyContext,
   type ApiKeyOperation,
   encode,
+  listAll,
   listEnvelope,
   num,
-  orNull,
+  NOT_FOUND,
+  orNotFound,
+  readOrNull,
+  requireBody,
   restOrder,
   str,
 } from './context.js';
@@ -99,16 +103,20 @@ export const platformOperations: Record<string, ApiKeyOperation> = {
   // --- webhook ------------------------------------------------------------------
 
   async webhookEndpoints(variables, ctx) {
-    const page = await ctx.request<WorkOSListResponse<RestWebhookEndpoint>>({
-      method: 'GET',
-      path: '/webhook_endpoints',
-      params: {
-        limit: num(variables.limit),
-        before: str(variables.before),
-        after: str(variables.after),
-        order: restOrder(),
-      },
-    });
+    const path = '/webhook_endpoints';
+    const page =
+      variables.limit === undefined && !variables.before && !variables.after && !variables.order
+        ? { data: await listAll<RestWebhookEndpoint>(ctx, path), list_metadata: undefined }
+        : await ctx.request<WorkOSListResponse<RestWebhookEndpoint>>({
+            method: 'GET',
+            path,
+            params: {
+              limit: num(variables.limit),
+              before: str(variables.before),
+              after: str(variables.after),
+              order: restOrder(variables.order),
+            },
+          });
     const endpoints = (page?.data ?? []).map((endpoint) => ({
       id: endpoint.id,
       endpointUrl: endpoint.endpoint_url ?? null,
@@ -172,21 +180,27 @@ export const platformOperations: Record<string, ApiKeyOperation> = {
   async generatePortalSetupLink(variables, ctx) {
     const input = (variables.input ?? {}) as { organizationId?: string; intents?: string[] };
     const intent = input.intents?.[0];
-    const result = await orNull(
+    const result = await orNotFound(
       ctx.request<{ link: string }>({
         method: 'POST',
         path: '/portal/generate_link',
         body: { organization: input.organizationId, intent: enumOut(intent) },
       }),
     );
-    if (!result) {
+    if (result === NOT_FOUND) {
       return { generatePortalSetupLink: { __typename: 'OrganizationNotFound', organizationId: input.organizationId } };
     }
     return {
       generatePortalSetupLink: {
         __typename: 'PortalSetupLinkGenerated',
         // REST issues a five-minute link and does not expire prior links.
-        portalSetupLink: { id: null, url: result.link, intents: intent ? [intent] : [], state: null, expiresAt: null },
+        portalSetupLink: {
+          id: null,
+          url: requireBody(result).link,
+          intents: intent ? [intent] : [],
+          state: null,
+          expiresAt: null,
+        },
       },
     };
   },
@@ -213,7 +227,7 @@ export const platformOperations: Record<string, ApiKeyOperation> = {
   },
 
   async flagBySlug(variables, ctx) {
-    const flag = await orNull(
+    const flag = await readOrNull(
       ctx.request<RestFlag>({ method: 'GET', path: `/feature-flags/${encode(String(variables.slug))}` }),
     );
     return { flagBySlug: flag ? flagNode(ctx, flag, true) : null };
@@ -229,15 +243,13 @@ export const platformOperations: Record<string, ApiKeyOperation> = {
         updateFlagEnvironment: { __typename: 'FlagEnvironmentNotFound', flagEnvironmentId: input.flagEnvironmentId },
       };
     }
-    const changed = await orNull(
-      ctx
-        .request({
-          method: 'PUT',
-          path: `/feature-flags/${encode(slug)}/${input.flagEnabled ? 'enable' : 'disable'}`,
-        })
-        .then(() => true),
+    const changed = await orNotFound(
+      ctx.request({
+        method: 'PUT',
+        path: `/feature-flags/${encode(slug)}/${input.flagEnabled ? 'enable' : 'disable'}`,
+      }),
     );
-    if (!changed) {
+    if (changed === NOT_FOUND) {
       return {
         updateFlagEnvironment: { __typename: 'FlagEnvironmentNotFound', flagEnvironmentId: input.flagEnvironmentId },
       };
@@ -269,5 +281,5 @@ export async function changeFlagTarget(
       path: `/feature-flags/${encode(slug)}/targets/${encode(targetId)}`,
     })
     .then(() => true);
-  return action === 'add' ? request : (await orNull(request)) === true;
+  return action === 'add' ? request : (await orNotFound(request)) !== NOT_FOUND;
 }

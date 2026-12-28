@@ -394,11 +394,10 @@ describe('command-auth', () => {
       expect(resolveResourceApiKey()).toMatchObject({ apiKey: 'sk_test_flag', source: 'flag' });
     });
 
-    it('returns null with an API key flag that is blank', () => {
+    it('rejects a blank API key flag instead of falling back to a saved dashboard login', () => {
       activate(claimedProfile);
-      setResourceApiKeyFlag('   ');
-
-      expect(resolveResourceApiKey()).toBeNull();
+      saveCredentials(validCreds);
+      expect(() => setResourceApiKeyFlag('   ')).toThrow(CliExit);
     });
   });
 

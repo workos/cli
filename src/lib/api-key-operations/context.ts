@@ -15,6 +15,7 @@ import type { ApiKeyAuth } from '../resource-auth.js';
 import type { RoleRef } from './rbac.js';
 import type { RestRole } from './lookups.js';
 import { exitWithError } from '../../utils/output.js';
+import { redactSecretsInText } from '../../utils/redact.js';
 import { formatWorkOSCommand } from '../../utils/command-invocation.js';
 
 export type Variables = Record<string, unknown>;
@@ -29,6 +30,7 @@ export interface ApiKeyContext {
   environmentRoles?: Promise<RestRole[]>;
   organizationRoles: Map<string, Promise<RestRole[] | null>>;
   organizationNames: Map<string, Promise<string | null>>;
+  redact(text: string): string;
   request<T>(options: RequestOptions): Promise<T>;
 }
 
@@ -43,6 +45,7 @@ export function createContext(auth: ApiKeyAuth): ApiKeyContext {
     membershipIds: new Map(),
     organizationRoles: new Map(),
     organizationNames: new Map(),
+    redact: (text) => redactSecretsInText(text.replaceAll(auth.apiKey, '[REDACTED]')),
     request: <T>(options: RequestOptions) =>
       workosRequest<T>({ ...options, apiKey: auth.apiKey, baseUrl: auth.baseUrl }),
   };
@@ -52,14 +55,19 @@ function isNotFound(error: unknown): boolean {
   return error instanceof WorkOSApiError && error.statusCode === 404;
 }
 
-/** Run a read; a REST 404 resolves to `null` so the command's own not-found branch runs. */
-export async function orNull<T>(read: Promise<T>): Promise<T | null> {
-  try {
-    return await read;
-  } catch (error) {
-    if (isNotFound(error)) return null;
-    throw error;
+/** The command needs response data to render its output. An empty 2xx is
+ * not evidence that the resource does not exist. */
+export function requireBody<T>(value: T | null): T {
+  if (value == null) {
+    exitWithError({ code: 'unexpected_result', message: 'The WorkOS API returned an empty response.' });
   }
+  return value;
+}
+
+/** Only a real 404 becomes a missing resource. */
+export async function readOrNull<T>(read: Promise<T>): Promise<T | null> {
+  const result = await orNotFound(read);
+  return result === NOT_FOUND ? null : requireBody(result);
 }
 
 /** Marks a REST 404, distinct from a 2xx with an empty body (which `workosRequest` returns as `null`). */
@@ -111,7 +119,7 @@ export async function listAll<T>(
       path,
       params: { order: 'desc', ...params, limit: FULL_LIST_PAGE_SIZE, ...(after ? { after } : {}) },
     });
-    items.push(...(result?.data ?? []));
+    items.push(...requireBody(result).data);
     after = result?.list_metadata?.after ?? undefined;
     if (!after) return items;
   }

@@ -59,7 +59,8 @@ const { runPermissionList, runPermissionGet, runPermissionCreate, runPermissionU
   await import('./permission.js');
 const { runMembershipList, runMembershipCreate, runMembershipUpdate, runMembershipDelete, runMembershipDeactivate } =
   await import('./membership.js');
-const { runInvitationList, runInvitationSend, runInvitationRevoke } = await import('./invitation.js');
+const { runInvitationList, runInvitationSend, runInvitationRevoke, runInvitationResend } =
+  await import('./invitation.js');
 const { runSessionList, runSessionRevoke } = await import('./session.js');
 const { runWebhookList, runWebhookCreate, runWebhookDelete } = await import('./webhook.js');
 const { runFeatureFlagList, runFeatureFlagEnable, runFeatureFlagAddTarget, runFeatureFlagRemoveTarget } =
@@ -389,6 +390,23 @@ describe('resource commands with an API key', () => {
       vi.stubEnv('WORKOS_API_KEY', 'sk_test_env');
     });
 
+    it.each([404, 422])('redacts credentials echoed in %i API errors and nested details', async (status) => {
+      const key = 'opaque-proxy-credential';
+      setResourceApiKeyFlag(key);
+      rest.respond({
+        'GET /organizations': {
+          status,
+          body: {
+            message: `Bearer ${key}`,
+            errors: [{ message: `Echoed ${key}`, detail: { [key]: { headers: [key, 'sk_test_othercredential'] } } }],
+          },
+        },
+      });
+      const error = await expectExit(() => runOrgList({}));
+      expect(error.message).toContain('[REDACTED]');
+      expect(stderr.join('')).not.toMatch(/opaque-proxy-credential|sk_test_othercredential/);
+    });
+
     it('maps a REST 404 to the command’s not_found error with an API key', async () => {
       rest.respond({ 'GET /organizations/org_missing': { status: 404 } });
       const error = await expectExit(() => runOrgGet('org_missing'));
@@ -629,6 +647,32 @@ describe('resource commands with an API key', () => {
       expect(deleted).toEqual({ deleted: 'users:read' });
     });
 
+    it('reads back organization, permission, user, and membership updates after empty success', async () => {
+      rest.respond({
+        'PUT /organizations/org_1': { status: 204 },
+        'GET /organizations/org_1': { ...REST_ORG, name: 'New org' },
+        'GET /authorization/permissions': restList([REST_PERMISSION]),
+        'PATCH /authorization/permissions/users:read': { status: 204 },
+        'GET /authorization/permissions/users:read': { ...REST_PERMISSION, name: 'View users' },
+        'PUT /user_management/users/user_1': { status: 202 },
+        'GET /user_management/users/user_1': { id: 'user_1', first_name: 'Jo' },
+        'GET /user_management/organization_memberships/om_1': REST_MEMBERSHIP,
+        'GET /authorization/organizations/org_1/roles': restList([REST_ROLE({ id: 'role_member', slug: 'member' })]),
+        'PUT /user_management/organization_memberships/om_1': { status: 204 },
+      });
+      expect(await json(() => runOrgUpdate('org_1', 'New org'))).toMatchObject({ organization: { name: 'New org' } });
+      expect(await json(() => runPermissionUpdate('users:read', { name: 'View users', yes: true }))).toMatchObject({
+        permission: { name: 'View users' },
+      });
+      expect(await json(() => runUserUpdate('user_1', { firstName: 'Jo' }))).toMatchObject({
+        user: { firstName: 'Jo' },
+      });
+      expect(await json(() => runMembershipUpdate('om_1', { role: 'role_member', yes: true }))).toMatchObject({
+        membership: { role: 'role_member' },
+      });
+      expect(rest.callsTo('GET /user_management/organization_memberships/om_1')).toHaveLength(2);
+    });
+
     it('resolves role IDs to slugs for memberships and invitations with an API key', async () => {
       rest.respond({
         'GET /authorization/organizations/org_1/roles': { status: 404 },
@@ -803,6 +847,21 @@ describe('resource commands with an API key', () => {
       ]);
     });
 
+    it.each([202, 204])('accepts empty %i invitation actions and sends a JSON body on resend', async (status) => {
+      rest.respond({
+        'POST /user_management/invitations/inv_1/resend': { status },
+        'POST /user_management/invitations/inv_1/revoke': { status },
+      });
+      expect(await json(() => runInvitationResend('inv_1'))).toEqual({ resent: 'inv_1' });
+      expect(rest.calls[0].body).toEqual({});
+      expect(await json(() => runInvitationRevoke('inv_1', { yes: true }))).toEqual({ revoked: 'inv_1' });
+    });
+
+    it('reports a real 404 on resend', async () => {
+      rest.respond({ 'POST /user_management/invitations/inv_1/resend': { status: 404 } });
+      expect(await expectExit(() => runInvitationResend('inv_1'))).toMatchObject({ code: 'not_found' });
+    });
+
     it('revokes invitations and sessions with an API key', async () => {
       rest.respond({
         'POST /user_management/invitations/invitation_1/revoke': {
@@ -816,6 +875,41 @@ describe('resource commands with an API key', () => {
       expect(await json(() => runInvitationRevoke('invitation_1', { yes: true }))).toEqual({ revoked: 'invitation_1' });
       expect(await json(() => runSessionRevoke('session_1', { yes: true }))).toEqual({ revoked: 'session_1' });
       expect(rest.callsTo('POST /user_management/sessions/revoke')[0].body).toEqual({ session_id: 'session_1' });
+    });
+
+    it.each([
+      [{ before: 'we_3' }, { before: 'we_3', order: 'desc' }],
+      [{ after: 'we_1' }, { after: 'we_1', order: 'desc' }],
+      [{ order: 'Asc' }, { order: 'asc' }],
+      [{ limit: 5 }, { limit: '5', order: 'desc' }],
+    ])('keeps explicit webhook pagination %j on a single page', async (variables, query) => {
+      rest.respond({ 'GET /webhook_endpoints': restList([], 'we_next') });
+      const auth = await resolveEnvScopedAuth({ forMutation: false });
+      const data = await executeDashboardOperation(getOperation('webhookEndpoints'), { ...auth, variables });
+      expect(rest.calls.map((call) => call.query)).toEqual([query]);
+      expect(data).toMatchObject({ webhookEndpoints: { listMetadata: { after: 'we_next' } } });
+    });
+
+    it('reads every webhook page when no limit was given', async () => {
+      const webhook = (id: string) => ({
+        id,
+        endpoint_url: 'https://example.com/' + id,
+        events: [],
+        status: 'enabled',
+      });
+      rest.respond({
+        'GET /webhook_endpoints': ({ query }: { query: Record<string, string> }) =>
+          query.after
+            ? restList([webhook('we_11')])
+            : restList(
+                Array.from({ length: 10 }, (_, i) => webhook('we_' + (i + 1))),
+                'we_10',
+              ),
+      });
+      const output = await json(() => runWebhookList({}));
+      expect(output.webhookEndpoints).toHaveLength(11);
+      expect(output.pagination).toEqual({ before: null, after: null });
+      expect(rest.calls[1].query).toEqual({ after: 'we_10', order: 'desc', limit: '100' });
     });
 
     it('creates and deletes webhook endpoints with an API key', async () => {
@@ -840,6 +934,23 @@ describe('resource commands with an API key', () => {
         webhookEndpoint: { id: 'we_1', url: 'https://e.example.com', events: ['user.created'] },
       });
       expect(deleted).toEqual({ deleted: 'we_1' });
+    });
+
+    it('does not report a missing resource for empty successful reads or portal responses', async () => {
+      rest.respond({
+        'POST /portal/generate_link': { status: 202 },
+        'GET /organizations/org_1': { status: 204 },
+        'GET /authorization/roles': restList([REST_ROLE()]),
+        'PUT /authorization/roles/admin/permissions': { status: 204 },
+        'GET /authorization/roles/admin': { status: 204 },
+      });
+      for (const run of [
+        () => runPortalGenerateLink({ organization: 'org_1', intent: 'sso' }),
+        () => runOrgGet('org_1'),
+        () => runRoleSetPermissions('admin', [], { yes: true }),
+      ]) {
+        expect(await expectExit(run)).toMatchObject({ code: 'unexpected_result' });
+      }
     });
 
     it('prints the actual API-key portal link lifetime without claiming revocation', async () => {
@@ -982,6 +1093,27 @@ describe('resource commands with an API key', () => {
       expect(deleted).toEqual({ deleted: 'dom_2' });
     });
 
+    it.each(['redirect', 'logout', 'cors'])('validates the full %s replacement before any writes', async (kind) => {
+      const uris = ['https://example.com', 'not-a-url'];
+      const error = await expectExit(() =>
+        kind === 'redirect'
+          ? runAuthkitRedirectUrisSet({ uris })
+          : kind === 'logout'
+            ? runAuthkitLogoutUrisSet({ uris })
+            : runAuthkitCorsSet({ origins: uris }),
+      );
+      expect(error.code).toBe(kind === 'cors' ? 'invalid_web_origin' : 'invalid_uri');
+      expect(rest.calls).toEqual([]);
+    });
+
+    it('preserves WorkOS wildcard hosts and loopback ports when validating URI lists', async () => {
+      const uris = ['https://*.example.com/cb', 'http://localhost:*/cb', 'http://127.0.0.1:*/cb'];
+      const entries = uris.map((uri, i) => ({ uri, id: String(i), default: i === 0 }));
+      rest.respond({ 'GET /user_management/redirect_uris': restList(entries) });
+      const result = await json(() => runAuthkitRedirectUrisSet({ uris }));
+      expect(result.redirectUris).toMatchObject(uris.map((uri) => ({ uri })));
+    });
+
     it('adds replacement redirect URIs before deleting old ones, so a rejected URI deletes nothing, with an API key', async () => {
       const existing = { object: 'redirect_uri', id: 'ru_1', uri: 'https://a.example.com/cb', default: true };
       rest.respond({
@@ -993,7 +1125,7 @@ describe('resource commands with an API key', () => {
         'DELETE /user_management/redirect_uris/ru_1': { status: 204 },
       });
 
-      const error = await expectExit(() => runAuthkitRedirectUrisSet({ uris: ['not-a-url'] }));
+      const error = await expectExit(() => runAuthkitRedirectUrisSet({ uris: ['https://rejected.example.com/cb'] }));
 
       expect(error.code).toBe('invalid_uri');
       expect(rest.callsTo('POST /user_management/redirect_uris')).toHaveLength(1);

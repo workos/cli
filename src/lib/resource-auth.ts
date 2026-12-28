@@ -18,6 +18,7 @@
  */
 
 import { getActiveEnvironment, isUnclaimedEnvironment } from './config-store.js';
+import { exitWithError } from '../utils/output.js';
 import { resolveResourceApiBaseUrl } from './api-key.js';
 import type { ApiKeyContext } from './api-key-operations/context.js';
 
@@ -55,8 +56,15 @@ let apiKeyFlag: string | undefined;
  * middleware in bin.ts, so every subcommand handler picks it up without
  * threading the value through each options object.
  */
-export function setResourceApiKeyFlag(value: string | undefined): void {
-  apiKeyFlag = typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+export function setResourceApiKeyFlag(value: unknown): void {
+  if (value !== undefined && (typeof value !== 'string' || value.trim() === '')) {
+    exitWithError({ code: 'invalid_argument', message: 'Pass --api-key exactly once with a non-empty value.' });
+  }
+  apiKeyFlag = value?.trim();
+}
+
+export function hasResourceApiKeyFlag(): boolean {
+  return apiKeyFlag !== undefined;
 }
 
 /**

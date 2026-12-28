@@ -72,8 +72,29 @@ async function listUris(ctx: ApiKeyContext, path: string, variables: Variables) 
   return listEnvelope(page.data.map(uriNode), page.list_metadata);
 }
 
+/** Check the whole replacement before the first write. WorkOS also permits
+ * wildcard ports on loopback redirect and logout URIs. */
+function validateUrls(values: Set<string>, origins = false): void {
+  for (const value of values) {
+    const candidate = origins ? value : value.replace(/:\*(?=[/?#]|$)/, ':80');
+    const parsed = /^https?:\/\//i.test(candidate) ? URL.parse(candidate) : null;
+    if (
+      !parsed ||
+      (origins && (parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.username || parsed.password))
+    ) {
+      exitWithError({
+        code: origins ? 'invalid_web_origin' : 'invalid_uri',
+        message: origins
+          ? 'Each --origin must be an HTTP or HTTPS origin without a path, query, or fragment.'
+          : 'Each --uri must be a valid HTTP or HTTPS URL.',
+      });
+    }
+  }
+}
+
 async function setUris(ctx: ApiKeyContext, path: string, entries: UriInput[]) {
   const desired = new Set(entries.map((entry) => entry.uri));
+  validateUrls(desired);
   const requested = entries.find((entry) => entry.isDefault)?.uri;
   const current = await listAll<RestUri>(ctx, path);
   const byUri = new Map(current.map((entry) => [entry.uri, entry]));
@@ -147,6 +168,7 @@ export const appConfigOperations: Record<string, ApiKeyOperation> = {
   async updateCorsConfig(variables, ctx) {
     refuseDryRun(variables.dryRun);
     const desired = new Set(variables.origins as string[]);
+    validateUrls(desired, true);
     const current = await listAll<RestCorsOrigin>(ctx, CORS);
     const existing = new Set(current.map((entry) => entry.origin));
     for (const origin of desired) {

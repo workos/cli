@@ -9,7 +9,16 @@
  */
 
 import { WorkOSApiError } from '../workos-api.js';
-import { type ApiKeyContext, type ApiKeyOperation, encode, listAll, NOT_FOUND, orNotFound, orNull } from './context.js';
+import {
+  type ApiKeyContext,
+  type ApiKeyOperation,
+  encode,
+  listAll,
+  NOT_FOUND,
+  orNotFound,
+  readOrNull,
+  requireBody,
+} from './context.js';
 import { exitWithError } from '../../utils/output.js';
 import { formatWorkOSCommand } from '../../utils/command-invocation.js';
 import type { RestRole } from './lookups.js';
@@ -88,7 +97,7 @@ function isConflict(error: unknown): boolean {
 }
 
 async function readRole(ctx: ApiKeyContext, ref: RoleRef): Promise<RestRole | null> {
-  return orNull(ctx.request<RestRole>({ method: 'GET', path: rolePath(ref) }));
+  return readOrNull(ctx.request<RestRole>({ method: 'GET', path: rolePath(ref) }));
 }
 
 /** Single grants and organization revocations never replace other permissions. */
@@ -112,12 +121,12 @@ export async function changeRolePermission(
 export const rbacOperations: Record<string, ApiKeyOperation> = {
   async roles(_variables, ctx) {
     const result = await ctx.request<{ data: RestRole[] }>({ method: 'GET', path: '/authorization/roles' });
-    return { rolesForEnvironment: { roles: rememberRoles(ctx, result?.data ?? []).map(roleNode) } };
+    return { rolesForEnvironment: { roles: rememberRoles(ctx, requireBody(result).data).map(roleNode) } };
   },
 
   async rolesForOrganization(variables, ctx) {
     const organizationId = String(variables.organizationId);
-    const result = await orNull(
+    const result = await readOrNull(
       ctx.request<{ data: RestRole[] }>({
         method: 'GET',
         path: `/authorization/organizations/${encode(organizationId)}/roles`,
@@ -208,7 +217,7 @@ export const rbacOperations: Record<string, ApiKeyOperation> = {
   async deleteRole(variables, ctx) {
     const { roleId } = (variables.input ?? {}) as { roleId?: string };
     const ref = roleId ? ctx.roleRefs.get(roleId) : undefined;
-    const deleted = ref && (await orNull(ctx.request({ method: 'DELETE', path: rolePath(ref) }).then(() => true)));
+    const deleted = ref && (await orNotFound(ctx.request({ method: 'DELETE', path: rolePath(ref) }))) !== NOT_FOUND;
     return { deleteRole: deleted ? { __typename: 'RoleDeleted' } : { __typename: 'RoleNotFound', roleId } };
   },
 
@@ -243,23 +252,19 @@ export const rbacOperations: Record<string, ApiKeyOperation> = {
   async updatePermission(variables, ctx) {
     const input = (variables.input ?? {}) as { permissionId?: string; name?: string; description?: string };
     const slug = input.permissionId ? ctx.permissionSlugs.get(input.permissionId) : undefined;
-    const permission =
-      slug &&
-      (await orNull(
-        ctx.request<RestPermission>({
-          method: 'PATCH',
-          path: `/authorization/permissions/${encode(slug)}`,
-          body: {
-            ...(input.name !== undefined ? { name: input.name } : {}),
-            ...(input.description !== undefined ? { description: input.description } : {}),
-          },
-        }),
-      ));
-    return {
-      updatePermission: permission
-        ? { __typename: 'PermissionUpdated', permission: permissionNode(permission) }
-        : { __typename: 'PermissionNotFound', permissionId: input.permissionId },
-    };
+    const notFound = { updatePermission: { __typename: 'PermissionNotFound', permissionId: input.permissionId } };
+    if (!slug) return notFound;
+    const path = `/authorization/permissions/${encode(slug)}`;
+    const updated = await orNotFound(
+      ctx.request<RestPermission | null>({
+        method: 'PATCH',
+        path,
+        body: { name: input.name, description: input.description },
+      }),
+    );
+    if (updated === NOT_FOUND) return notFound;
+    const permission = updated ?? requireBody(await ctx.request<RestPermission>({ method: 'GET', path }));
+    return { updatePermission: { __typename: 'PermissionUpdated', permission: permissionNode(permission) } };
   },
 
   async deletePermission(variables, ctx) {
@@ -267,9 +272,8 @@ export const rbacOperations: Record<string, ApiKeyOperation> = {
     const slug = permissionId ? ctx.permissionSlugs.get(permissionId) : undefined;
     const deleted =
       slug &&
-      (await orNull(
-        ctx.request({ method: 'DELETE', path: `/authorization/permissions/${encode(slug)}` }).then(() => true),
-      ));
+      (await orNotFound(ctx.request({ method: 'DELETE', path: `/authorization/permissions/${encode(slug)}` }))) !==
+        NOT_FOUND;
     return {
       deletePermission: deleted
         ? { __typename: 'PermissionDeleted', permissionId }

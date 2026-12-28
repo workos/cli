@@ -10,7 +10,17 @@
  */
 
 import type { WorkOSListResponse } from '../workos-api.js';
-import { type ApiKeyOperation, encode, listEnvelope, num, orNull, restOrder, str } from './context.js';
+import {
+  type ApiKeyContext,
+  type ApiKeyOperation,
+  encode,
+  listEnvelope,
+  num,
+  readOrNull,
+  requireBody,
+  restOrder,
+  str,
+} from './context.js';
 
 export interface RestOrganizationDomain {
   object?: 'organization_domain';
@@ -73,6 +83,13 @@ export function domainNode(domain: RestOrganizationDomain) {
   };
 }
 
+export async function getOrganizationDomain(ctx: ApiKeyContext, id: string) {
+  const domain = requireBody(
+    await ctx.request<RestOrganizationDomain>({ method: 'GET', path: `/organization_domains/${encode(id)}` }),
+  );
+  return { domain: domainNode(domain), organizationId: domain.organization_id ?? null };
+}
+
 /** A REST organization in the dashboard `Organization` fragment's selection. */
 function organizationNode(org: RestOrganization) {
   return {
@@ -114,7 +131,7 @@ export const organizationOperations: Record<string, ApiKeyOperation> = {
   },
 
   async organization(variables, ctx) {
-    const org = await orNull(
+    const org = await readOrNull(
       ctx.request<RestOrganization>({ method: 'GET', path: `/organizations/${encode(String(variables.id))}` }),
     );
     return { organization: org ? organizationNode(org) : null };
@@ -139,14 +156,16 @@ export const organizationOperations: Record<string, ApiKeyOperation> = {
 
   async updateOrganization(variables, ctx) {
     const domains = domainData(variables);
-    const org = await ctx.request<RestOrganization>({
+    const path = `/organizations/${encode(String(variables.id))}`;
+    const updated = await ctx.request<RestOrganization | null>({
       method: 'PUT',
-      path: `/organizations/${encode(String(variables.id))}`,
+      path,
       body: {
         ...(variables.name !== undefined ? { name: variables.name } : {}),
         ...(domains ? { domain_data: domains } : {}),
       },
     });
+    const org = updated ?? requireBody(await ctx.request<RestOrganization>({ method: 'GET', path }));
     // The update operation selects only id, name and each domain's id/domain/state.
     return {
       updateOrganization: {

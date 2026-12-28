@@ -69,7 +69,9 @@ import {
   API_KEY_NULL_FIELDS,
   apiKeyParityDiffs,
   compareEventWindows,
+  parityValue,
 } from '../src/lib/api-key-operations/known-gaps.ts';
+import { redactSecretsInText, registerSecret } from '../src/utils/redact.ts';
 
 const BRANCH_DIR = path.resolve(import.meta.dirname, '..');
 const MAIN_DIR = path.resolve(BRANCH_DIR, '../main');
@@ -131,6 +133,7 @@ function envLocalKey(dir: string): string | undefined {
 // WORKOS_API_KEY counts as unset (as the CLI treats it), so the key and the
 // reported source always agree.
 const API_KEY = process.env.WORKOS_API_KEY || envLocalKey(BRANCH_DIR);
+registerSecret(API_KEY, 1);
 const API_KEY_SOURCE = process.env.WORKOS_API_KEY ? 'env' : envLocalKey(BRANCH_DIR) ? 'branch .env.local' : 'NONE';
 
 function binFor(dir: string): { cmd: string; args: string[] } {
@@ -239,7 +242,7 @@ const envArgs = (): string[] => {
   const id = sessionEnvironmentId || ENV_ID;
   return id ? ['--environment-id', id] : [];
 };
-const shortErr = (s: string): string => s.split('\n').filter(Boolean).slice(0, 2).join(' | ');
+const shortErr = (s: string): string => redactSecretsInText(s).split('\n').filter(Boolean).slice(0, 2).join(' | ');
 
 // --- value normalization ---------------------------------------------------------
 // Volatile or timing-dependent keys are never compared.
@@ -691,12 +694,12 @@ async function checkList(c: ListCheck): Promise<any[] | undefined> {
     r.mainOnly.forEach((k) => seenMainOnly.add(k));
     for (const d of r.diffs) {
       notes.push(
-        `${C.red}FAIL${C.reset} ${c.cmd}.${d.key}: branch=${JSON.stringify(d.branch)} main=${JSON.stringify(d.main)}`,
+        `${C.red}FAIL${C.reset} ${c.cmd}.${d.key}: branch=${parityValue(c.cmd, d.key, d.branch)} main=${parityValue(c.cmd, d.key, d.main)}`,
       );
     }
     for (const d of r.accepted) {
       notes.push(
-        `${C.cyan}INFO${C.reset} ${c.cmd}.${d.key} (accepted): branch=${JSON.stringify(d.branch)} main=${JSON.stringify(d.main)}`,
+        `${C.cyan}INFO${C.reset} ${c.cmd}.${d.key} (accepted): branch=${parityValue(c.cmd, d.key, d.branch)} main=${parityValue(c.cmd, d.key, d.main)}`,
       );
     }
   }
@@ -753,7 +756,7 @@ async function checkGet(c: ListCheck, branchItems: any[] | undefined): Promise<v
   for (const key of unexpectedShape) notes.push(`${C.red}FAIL${C.reset} ${c.cmd} get: unexpected one-sided key ${key}`);
   for (const d of r.diffs) {
     notes.push(
-      `${C.red}FAIL${C.reset} ${c.cmd} get .${d.key}: branch=${JSON.stringify(d.branch)} main=${JSON.stringify(d.main)}`,
+      `${C.red}FAIL${C.reset} ${c.cmd} get .${d.key}: branch=${parityValue(c.cmd, d.key, d.branch)} main=${parityValue(c.cmd, d.key, d.main)}`,
     );
   }
   push(
@@ -1366,11 +1369,13 @@ async function runApiKeyMode(): Promise<never> {
   const w = Math.max(...rows.map((r) => r.label.length), 20);
   for (const r of rows) {
     const color = r.status === 'PASS' ? C.green : r.status === 'FAIL' ? C.red : r.status === 'AUTH' ? C.yellow : C.dim;
-    console.log(`  ${color}${r.status.padEnd(4)}${C.reset}  ${r.label.padEnd(w)}  ${C.dim}${r.detail}${C.reset}`);
+    console.log(
+      `  ${color}${r.status.padEnd(4)}${C.reset}  ${r.label.padEnd(w)}  ${C.dim}${redactSecretsInText(r.detail)}${C.reset}`,
+    );
   }
   if (notes.length) {
     console.log(`\n${C.dim}field-level detail${C.reset}`);
-    for (const n of notes) console.log(`  ${n}`);
+    for (const n of notes) console.log(`  ${redactSecretsInText(n)}`);
   }
   console.log(`\n${C.dim}documented null gaps (may be null on the API-key side)${C.reset}`);
   for (const [field, reason] of Object.entries(API_KEY_ACCEPTED))
@@ -1458,7 +1463,7 @@ await Promise.all(CONTROL.map(checkControl));
   const preflight = rows.find((row) => row.kind === 'PREFLIGHT');
   if (preflight?.status !== 'PASS') {
     console.log(`${C.red}aborting: could not prove both planes use the same environment${C.reset}`);
-    for (const r of rows) console.log(`  ${r.status} ${r.kind} ${r.label} ${r.detail}`);
+    for (const r of rows) console.log(`  ${r.status} ${r.kind} ${r.label} ${redactSecretsInText(r.detail)}`);
     process.exit(1);
   }
 }
@@ -1499,12 +1504,14 @@ for (const kind of order) {
             : r.status === 'INFO'
               ? C.cyan
               : C.dim;
-    console.log(`  ${color}${r.status.padEnd(4)}${C.reset}  ${r.label.padEnd(w)}  ${C.dim}${r.detail}${C.reset}`);
+    console.log(
+      `  ${color}${r.status.padEnd(4)}${C.reset}  ${r.label.padEnd(w)}  ${C.dim}${redactSecretsInText(r.detail)}${C.reset}`,
+    );
   }
 }
 if (notes.length) {
   console.log(`\n${C.dim}field-level detail${C.reset}`);
-  for (const n of notes) console.log(`  ${n}`);
+  for (const n of notes) console.log(`  ${redactSecretsInText(n)}`);
 }
 
 const n = (s: Status) => rows.filter((r) => r.status === s).length;
@@ -1519,7 +1526,7 @@ const unexpectedSkips = STRICT ? rows.filter((row) => row.status === 'SKIP' && !
 const blocked = nfail > 0 || (STRICT && (n('AUTH') > 0 || unexpectedSkips.length > 0));
 if (unexpectedSkips.length) {
   console.log(`${C.red}strict: ${unexpectedSkips.length} unexpected skip(s):${C.reset}`);
-  for (const row of unexpectedSkips) console.log(`  ${row.kind} ${row.label}: ${row.detail}`);
+  for (const row of unexpectedSkips) console.log(`  ${row.kind} ${row.label}: ${redactSecretsInText(row.detail)}`);
 }
 console.log(
   `\n${blocked ? C.red : C.green}${n('PASS')} pass, ${nfail} fail, ${n('AUTH')} auth, ${n('SKIP')} skip${STRICT ? ` (${unexpectedSkips.length} unexpected)` : ''}${C.reset}`,

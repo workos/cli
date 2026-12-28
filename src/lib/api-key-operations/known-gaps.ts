@@ -10,6 +10,20 @@
  * field, never a casing difference: enum casing is normalized on both paths,
  * so a casing-only divergence is a bug.
  */
+import { redactSecretsInText } from '../../utils/redact.js';
+
+/** Compare the original values, but never print arbitrary nested payloads or credentials. */
+export function parityValue(command: string, path: string, value: unknown): string {
+  if (
+    /secret|token|password|key|authorization|cookie|metadata|verificationContent/i.test(path) ||
+    (command === 'event' && /^data\b/i.test(path)) ||
+    (value !== null && typeof value === 'object')
+  ) {
+    return '[REDACTED]';
+  }
+  return redactSecretsInText(JSON.stringify(value) ?? 'undefined');
+}
+
 export const API_KEY_NULL_FIELDS: Record<string, string> = {
   'organization.usersCount': 'REST organizations carry no member count.',
   'user.sessionCount': 'REST users carry no session count.',
@@ -147,10 +161,10 @@ export function apiKeyParityDiffs(command: string, session: unknown, apiKey: unk
       return;
     }
     if (JSON.stringify(s) !== JSON.stringify(k)) {
-      diffs.push(`${label}: session=${JSON.stringify(s)} apiKey=${JSON.stringify(k)}`);
+      diffs.push(`${label}: session=${parityValue(command, path, s)} apiKey=${parityValue(command, path, k)}`);
     }
   }
 
   walk('', session, apiKey);
-  return diffs;
+  return diffs.map(redactSecretsInText);
 }

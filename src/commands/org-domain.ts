@@ -1,19 +1,13 @@
 /**
- * `workos org-domain` — organization-domain lifecycle on the dashboard account
- * plane.
+ * `workos org-domain` manages organization domains. REST looks up a
+ * domain directly by ID and creates pending domains for DNS verification.
  *
- * Migrated from the API-key REST SDK (graphql-resource-migration Phase 6): the
- * subcommand surface (get/create/verify/delete) is unchanged, but every
- * operation now runs catalog-backed dashboard operations with the user's OAuth
- * bearer. Output shapes are new curated shapes (approved breaking change); the
- * authoritative examples live in `org-domain.spec.ts`.
- *
- * Backend divergences from REST (all loud, none faked):
- * - `get <id>` has no backing single-domain query: it filters the first
+ * Dashboard behavior:
+ * - `get <id>` has no single-domain query: it filters the first
  *   {@link ORG_DOMAIN_GET_SCAN_LIMIT} organizations' domains client-side
  *   (capped, loud miss wording — the invitation-get precedent).
  * - `create` adds the domain **already verified** (the dashboard's manual-add
- *   flow); REST created it pending and started DNS verification.
+ *   flow).
  * - `verify <id>` restarts DNS verification with a fresh token — the same
  *   initiate-verification semantics REST had. It does not instantly verify.
  *
@@ -23,7 +17,10 @@
  */
 
 import chalk from 'chalk';
-import { runEnvScopedOperation } from '../lib/dashboard-operation.js';
+import { runEnvScopedOperation, resolveEnvScopedAuth, executeDashboardOperation } from '../lib/dashboard-operation.js';
+import { getOperation } from '../catalog/operation.js';
+import { isApiKeyAuth } from '../lib/resource-auth.js';
+import { getOrganizationDomain, withApiKey } from '../lib/api-key-operations/index.js';
 import { confirmDestructive } from '../catalog/confirm.js';
 import { isJsonMode, outputJson, outputSuccess, exitWithError } from '../utils/output.js';
 import { printDetailFields } from '../utils/resource-command.js';
@@ -83,20 +80,29 @@ export interface OrgDomainGetOptions {
 }
 
 export async function runOrgDomainGet(id: string, options: OrgDomainGetOptions = {}): Promise<void> {
-  // There is no single-domain operation, so filter one page of organizations'
-  // domains client-side — capped, never an unbounded scan.
-  const { data } = await runEnvScopedOperation<{
-    organizations: {
-      data: Array<{ id: string; domains?: OrgDomainNode[] | null }>;
-    } | null;
-  }>('organizations', options, (environmentId) => ({ environmentId, limit: ORG_DOMAIN_GET_SCAN_LIMIT }));
-
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
+    forMutation: false,
+  });
   let match: ShapedOrgDomain | undefined;
-  for (const organization of data.organizations?.data ?? []) {
-    const found = (organization.domains ?? []).find((candidate) => candidate.id === id);
-    if (found) {
-      match = shapeOrgDomain(found, organization.id);
-      break;
+  if (isApiKeyAuth(token)) {
+    const { domain, organizationId } = await withApiKey(token, (ctx) => getOrganizationDomain(ctx, id));
+    match = shapeOrgDomain(domain, organizationId);
+  } else {
+    // Only dashboard sessions need the bounded organization scan.
+    const data = await executeDashboardOperation<{
+      organizations: { data: Array<{ id: string; domains?: OrgDomainNode[] | null }> } | null;
+    }>(getOperation('organizations'), {
+      token,
+      environmentId,
+      variables: { environmentId, limit: ORG_DOMAIN_GET_SCAN_LIMIT },
+    });
+    for (const organization of data.organizations?.data ?? []) {
+      const found = organization.domains?.find((candidate) => candidate.id === id);
+      if (found) {
+        match = shapeOrgDomain(found, organization.id);
+        break;
+      }
     }
   }
 

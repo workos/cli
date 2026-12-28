@@ -4,7 +4,7 @@
  * and organization names behind `organization_id`. Memoized per invocation, so a page of results costs one read per distinct key.
  */
 
-import { type ApiKeyContext, encode, listAll, orNull } from './context.js';
+import { type ApiKeyContext, encode, listAll, readOrNull } from './context.js';
 
 export interface RestRole {
   object?: 'role';
@@ -21,7 +21,7 @@ export interface RestRole {
 
 export function environmentRoles(ctx: ApiKeyContext): Promise<RestRole[]> {
   // A 404 (no roles to list) reads as none, like an organization's roles.
-  ctx.environmentRoles ??= orNull(
+  ctx.environmentRoles ??= readOrNull(
     ctx.request<{ data: RestRole[] }>({ method: 'GET', path: '/authorization/roles' }),
   ).then((result) => result?.data ?? []);
   return ctx.environmentRoles;
@@ -35,7 +35,7 @@ export function environmentRoles(ctx: ApiKeyContext): Promise<RestRole[]> {
 export function organizationRoles(ctx: ApiKeyContext, organizationId: string): Promise<RestRole[] | null> {
   let roles = ctx.organizationRoles.get(organizationId);
   if (!roles) {
-    roles = orNull(
+    roles = readOrNull(
       ctx.request<{ data: RestRole[] }>({
         method: 'GET',
         path: `/authorization/organizations/${encode(organizationId)}/roles`,
@@ -71,7 +71,7 @@ export async function findRole(
 export function organizationName(ctx: ApiKeyContext, organizationId: string): Promise<string | null> {
   let name = ctx.organizationNames.get(organizationId);
   if (!name) {
-    name = orNull(
+    name = readOrNull(
       ctx.request<{ name?: string }>({ method: 'GET', path: `/organizations/${encode(organizationId)}` }),
     ).then((org) => org?.name ?? null);
     ctx.organizationNames.set(organizationId, name);
