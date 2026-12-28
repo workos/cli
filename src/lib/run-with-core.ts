@@ -117,17 +117,13 @@ export async function detectSingleIntegration(
     const packageJson = await getPackageDotJson(options);
 
     switch (integration) {
-      // A Pages-Router-only app gets the client-side authkit-react setup (the
-      // preflight already obtained consent for it); anything with an App
-      // Router tree, mixed projects included, keeps AuthKit for Next.js.
-      case 'nextjs-pages':
-        return (
-          hasPackageInstalled('next', packageJson) && (await detectNextJsRouterLayout(options.installDir)) === 'pages'
-        );
+      // One Next.js decision: Pages-Router-only apps get authkit-react, everything else AuthKit for Next.js.
       case 'nextjs':
-        return (
-          hasPackageInstalled('next', packageJson) && (await detectNextJsRouterLayout(options.installDir)) !== 'pages'
-        );
+      case 'nextjs-pages': {
+        if (!hasPackageInstalled('next', packageJson)) return false;
+        const pagesOnly = (await detectNextJsRouterLayout(options.installDir)) === 'pages';
+        return integration === 'nextjs-pages' ? pagesOnly : !pagesOnly;
+      }
       case 'tanstack-start':
         return hasPackageInstalled('@tanstack/react-start', packageJson);
       case 'react-router':
@@ -232,26 +228,23 @@ export async function configureInstallEnvironment(
     ? undefined
     : getClientEnvPrefix(installerOptions.installDir);
   const browserEnvOnly = Boolean(mod.config.environment.browserEnvOnly && clientPrefix);
+  // writeEnvLocal drops undefined values, so a missing or empty API key is never written.
+  const serverVars = browserEnvOnly
+    ? {}
+    : {
+        WORKOS_API_KEY: credentials.apiKey || undefined,
+        WORKOS_CLIENT_ID: credentials.clientId,
+        [redirectUriKey]: redirectUri,
+      };
+  const browserVars = clientPrefix
+    ? {
+        [`${clientPrefix}WORKOS_CLIENT_ID`]: credentials.clientId,
+        [`${clientPrefix}WORKOS_REDIRECT_URI`]: redirectUri,
+      }
+    : {};
   try {
-    writeEnvLocal(
-      installerOptions.installDir,
-      {
-        ...(browserEnvOnly
-          ? {}
-          : {
-              ...(credentials.apiKey ? { WORKOS_API_KEY: credentials.apiKey } : {}),
-              WORKOS_CLIENT_ID: credentials.clientId,
-              [redirectUriKey]: redirectUri,
-            }),
-        ...(clientPrefix
-          ? {
-              [`${clientPrefix}WORKOS_CLIENT_ID`]: credentials.clientId,
-              [`${clientPrefix}WORKOS_REDIRECT_URI`]: redirectUri,
-            }
-          : {}),
-      },
-      { cookiePassword: !browserEnvOnly },
-    );
+    // Browser-only SDKs keep no server session, so they get no cookie password.
+    writeEnvLocal(installerOptions.installDir, { ...serverVars, ...browserVars }, { cookiePassword: !browserEnvOnly });
   } catch (error) {
     step('env-vars', 'failed', error instanceof Error ? error.message : String(error));
     throw error;

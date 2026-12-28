@@ -105,6 +105,22 @@ describe('Next.js environment preparation', () => {
   });
 });
 
+describe('client SDK environment preparation', () => {
+  it('writes server and prefixed vars without an API key line when none is available', async () => {
+    await writeFile(
+      join(directory, 'package.json'),
+      JSON.stringify({ dependencies: { react: '19.0.0', vite: '6.0.0' } }),
+    );
+    await configureInstallEnvironment({ options, integration: 'react', credentials: { clientId: 'client_test' } });
+    const env = await readFile(join(directory, '.env.local'), 'utf8');
+    expect(env).toMatch(/^WORKOS_CLIENT_ID=client_test$/m);
+    expect(env).toMatch(/^VITE_WORKOS_CLIENT_ID=client_test$/m);
+    expect(env).toMatch(/^WORKOS_COOKIE_PASSWORD=/m);
+    expect(env).not.toContain('WORKOS_API_KEY');
+    expect(env).not.toContain('undefined');
+  });
+});
+
 describe('Next.js Pages Router (nextjs-pages) environment preparation', () => {
   beforeEach(async () => {
     await writeFile(join(directory, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }));
