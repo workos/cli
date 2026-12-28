@@ -59,7 +59,26 @@ export interface ResolvedApiBaseUrl {
  * typo fails loudly instead of surfacing as an opaque `new URL()` TypeError
  * deep in a command.
  */
-export function getApiBaseUrlSource(): ResolvedApiBaseUrl {
+export function getApiBaseUrlSource(options: { ignoreProfile?: boolean } = {}): ResolvedApiBaseUrl {
+  const override = apiUrlOverride();
+  if (override) return override;
+
+  const activeEnv = options.ignoreProfile ? undefined : getActiveEnvironment();
+  if (activeEnv?.endpoint) {
+    return { baseUrl: activeEnv.endpoint, source: 'profile', via: activeEnv.name };
+  }
+
+  return { baseUrl: DEFAULT_BASE_URL, source: 'default' };
+}
+
+/** A profile endpoint belongs only to the credential stored in that profile. */
+export function resolveResourceApiBaseUrl(profileEndpoint?: string): string {
+  const resolved = getApiBaseUrlSource({ ignoreProfile: true });
+  if (resolved.source === 'env' || !profileEndpoint) return resolved.baseUrl;
+  return normalizeApiBaseUrl(profileEndpoint, 'Profile endpoint');
+}
+
+function apiUrlOverride(): ResolvedApiBaseUrl | undefined {
   if (process.env.WORKOS_API_URL) {
     return {
       baseUrl: normalizeApiBaseUrl(process.env.WORKOS_API_URL, 'WORKOS_API_URL'),
@@ -74,13 +93,6 @@ export function getApiBaseUrlSource(): ResolvedApiBaseUrl {
       via: 'WORKOS_API_BASE_URL',
     };
   }
-
-  const activeEnv = getActiveEnvironment();
-  if (activeEnv?.endpoint) {
-    return { baseUrl: activeEnv.endpoint, source: 'profile', via: activeEnv.name };
-  }
-
-  return { baseUrl: DEFAULT_BASE_URL, source: 'default' };
 }
 
 export function resolveApiBaseUrl(): string {

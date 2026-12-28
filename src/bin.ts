@@ -12,6 +12,7 @@ if (process.argv.includes('--local') || process.env.WORKOS_DEV) {
 import { getVersion } from './lib/settings.js';
 
 import yargs from 'yargs';
+import type { Argv } from 'yargs';
 import { ensureAuthenticated } from './lib/ensure-auth.js';
 import { InstallDeclinedError } from './lib/installer-errors.js';
 import { checkForUpdates } from './lib/version-check.js';
@@ -34,6 +35,7 @@ import {
 } from './utils/output.js';
 import ui, { PromptUnavailableError } from './utils/ui.js';
 import { getApiBaseUrlSource } from './lib/api-key.js';
+import { hasResourceApiKeyFlag, setResourceApiKeyFlag } from './lib/resource-auth.js';
 import { registerSubcommand } from './utils/register-subcommand.js';
 // Slot names drive both the positional `choices` and its help text, so the
 // accepted values can never drift from the asset table.
@@ -143,6 +145,19 @@ async function maybeWarnUnclaimed(): Promise<void> {
 }
 
 import { resolveInstallCredentials } from './lib/resolve-install-credentials.js';
+
+/**
+ * `--api-key` on the environment-scoped resource commands (organization, user,
+ * role, …): with it, or with WORKOS_API_KEY, the command runs on the WorkOS
+ * REST API with that key instead of the dashboard login. Same flag `workos api`
+ * and the still-REST commands take; see lib/resource-auth.ts for precedence.
+ */
+const resourceApiKeyOption = {
+  'api-key': {
+    type: 'string' as const,
+    describe: 'WorkOS API key (runs the command with this key instead of your dashboard login)',
+  },
+} as const;
 
 /** Shared insecure-storage option for commands that access credentials */
 const insecureStorageOption = {
@@ -298,6 +313,14 @@ async function runCli(): Promise<void> {
   let commandName = 'root';
   const flags = extractUserFlags(rawArgs);
 
+  // Only the selected command's builder runs. Use the same scope for key
+  // validation, destination reporting, and dispatch, including aliases.
+  let resourceCommand = false;
+  function withResourceApiKey<T>(yargs: Argv<T>): void {
+    resourceCommand = true;
+    yargs.options(resourceApiKeyOption);
+  }
+
   const parser = yargs(rawArgs)
     .scriptName('workos')
     .parserConfiguration({ 'populate--': true })
@@ -344,6 +367,7 @@ async function runCli(): Promise<void> {
     .middleware((argv) => {
       const commandParts = (argv._ as string[]) || [];
       commandName = resolveCanonicalName(commandParts);
+      if (resourceCommand) setResourceApiKeyFlag(argv.apiKey);
     })
     .middleware((argv) => {
       // Surface a non-prod API base URL once per command, human mode only.
@@ -353,7 +377,9 @@ async function runCli(): Promise<void> {
       // `--help` / `--version`); there is no API call to attribute it to.
       // outputApiBaseUrlIndicator no-ops when the base URL is the prod default.
       if (isJsonMode() || String(argv._?.[0] ?? '') === '') return;
-      outputApiBaseUrlIndicator(getApiBaseUrlSource());
+      const ignoreProfile =
+        resourceCommand && (hasResourceApiKeyFlag() || (argv._[0] !== 'branding' && !!process.env.WORKOS_API_KEY));
+      outputApiBaseUrlIndicator(getApiBaseUrlSource({ ignoreProfile }));
     })
     .middleware((argv) => {
       // First-run, stderr-only notice that telemetry is being collected.
@@ -579,7 +605,7 @@ async function runCli(): Promise<void> {
       'authkit',
       'Manage AuthKit app config (redirect URIs, CORS, logout URIs, branding) on the dashboard account plane',
       (yargs) => {
-        yargs.options(insecureStorageOption);
+        withResourceApiKey(yargs.options(insecureStorageOption));
 
         yargs.command('redirect-uris', 'Manage AuthKit redirect URIs', (yargs) => {
           registerSubcommand(
@@ -713,7 +739,7 @@ async function runCli(): Promise<void> {
       },
     )
     .command('branding', 'Manage branding images (logo, icon, favicon) for an environment', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'get',
@@ -1301,7 +1327,7 @@ async function runCli(): Promise<void> {
       },
     )
     .command(['organization', 'org'], 'Manage WorkOS organizations (create, update, get, list, delete)', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'create <name> [domains..]',
@@ -1406,7 +1432,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify an organization subcommand').strict();
     })
     .command('user', 'Manage AuthKit users (get, list, update, delete)', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'get <userId>',
@@ -1496,10 +1522,12 @@ async function runCli(): Promise<void> {
     })
     // --- Resource Management Commands ---
     .command('role', 'Manage WorkOS roles (environment and organization-scoped)', (yargs) => {
-      yargs.options({
-        ...insecureStorageOption,
-        org: { type: 'string' as const, describe: 'Organization ID (for organization roles)' },
-      });
+      withResourceApiKey(
+        yargs.options({
+          ...insecureStorageOption,
+          org: { type: 'string' as const, describe: 'Organization ID (for organization roles)' },
+        }),
+      );
       registerSubcommand(
         yargs,
         'list',
@@ -1692,7 +1720,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify a role subcommand').strict();
     })
     .command('permission', 'Manage WorkOS permissions', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'list',
@@ -1796,7 +1824,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify a permission subcommand').strict();
     })
     .command('membership', 'Manage organization memberships', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'list',
@@ -1947,7 +1975,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify a membership subcommand').strict();
     })
     .command('invitation', 'Manage user invitations', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'list',
@@ -1977,7 +2005,7 @@ async function runCli(): Promise<void> {
       registerSubcommand(
         yargs,
         'get <id>',
-        'Get an invitation (searches the most recent invitations)',
+        'Get an invitation by ID (dashboard login searches the most recent invitations)',
         (y) =>
           y
             .positional('id', { type: 'string', demandOption: true, describe: 'Invitation ID' })
@@ -2048,7 +2076,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify an invitation subcommand').strict();
     })
     .command('session', 'Manage user sessions', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'list <userId>',
@@ -2335,7 +2363,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify a directory subcommand').strict();
     })
     .command('event', 'Query WorkOS events', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'list',
@@ -2502,7 +2530,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify an audit-log subcommand').strict();
     })
     .command('feature-flag', 'Manage feature flags', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'list',
@@ -2600,7 +2628,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify a feature-flag subcommand').strict();
     })
     .command('webhook', 'Manage webhooks', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'list',
@@ -2654,7 +2682,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify a webhook subcommand').strict();
     })
     .command('config', 'Manage AuthKit app configuration (redirect URIs, CORS, homepage)', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       yargs.command('redirect', 'Manage redirect URIs', (yargs) => {
         registerSubcommand(
           yargs,
@@ -2709,11 +2737,11 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify a config subcommand').strict();
     })
     .command('portal', 'Manage Admin Portal', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'generate-link',
-        'Generate an Admin Portal setup link (expires prior links of the same intent; --return-url/--success-url and the audit_logs intent are not supported on this plane)',
+        'Generate an Admin Portal setup link (dashboard login expires prior links of the same intent; --return-url/--success-url and the audit_logs intent are not supported on this plane)',
         (y) =>
           y.options({
             intent: {
@@ -2988,7 +3016,7 @@ async function runCli(): Promise<void> {
       return yargs.demandCommand(1, 'Please specify an api-key subcommand').strict();
     })
     .command('org-domain', 'Manage organization domains', (yargs) => {
-      yargs.options(insecureStorageOption);
+      withResourceApiKey(yargs.options(insecureStorageOption));
       registerSubcommand(
         yargs,
         'get <id>',
@@ -3006,7 +3034,7 @@ async function runCli(): Promise<void> {
       registerSubcommand(
         yargs,
         'create <domain>',
-        'Add a domain to an organization (added as verified)',
+        'Add a domain to an organization (verified with a dashboard login, pending with an API key)',
         (y) =>
           y
             .positional('domain', { type: 'string', demandOption: true, describe: 'Domain name' })

@@ -1,11 +1,8 @@
 /**
  * `workos portal` — Admin Portal setup links on the dashboard account plane.
  *
- * Migrated from the API-key REST plane (graphql-resource-migration Phase 7):
- * the subcommand surface (generate-link) is unchanged, but the link is now a
- * catalog-backed dashboard operation with the user's OAuth bearer. Output
- * shapes are new curated shapes (approved breaking change); the authoritative
- * examples live in `portal.spec.ts`.
+ * A dashboard link expires prior links of the same intent. An API-key
+ * link lasts five minutes and leaves prior links alone.
  *
  * Backend divergences from REST (all loud, none faked):
  * - `--return-url` / `--success-url` have no equivalent on the backing
@@ -13,12 +10,10 @@
  * - `--intent audit_logs` has no equivalent intent on the dashboard plane →
  *   structured error naming the supported set; `domain_verification` and
  *   `certificate_renewal` are supported.
- * - REST links expired after 5 minutes; setup links carry a server-side
- *   `expiresAt`, which the output prints. Generating a link expires prior
- *   links of the same intent.
  */
 
 import chalk from 'chalk';
+import { isApiKeyAuth } from '../lib/resource-auth.js';
 import { runEnvScopedOperation } from '../lib/dashboard-operation.js';
 import { isJsonMode, outputJson, exitWithError } from '../utils/output.js';
 import { enumOut } from '../utils/output-conventions.js';
@@ -89,7 +84,7 @@ export async function runPortalGenerateLink(options: PortalGenerateOptions): Pro
   // expireIntents is passed explicitly: omitted, the server expires ALL of the
   // organization's active setup links; scoped to the requested intent it expires
   // only prior links of the same intent (what the help text says).
-  const { data } = await runEnvScopedOperation<{
+  const { data, token } = await runEnvScopedOperation<{
     generatePortalSetupLink:
       | { __typename: 'PortalSetupLinkGenerated'; portalSetupLink: PortalSetupLinkNode }
       | { __typename: 'OrganizationNotFound'; organizationId: string };
@@ -119,7 +114,9 @@ export async function runPortalGenerateLink(options: PortalGenerateOptions): Pro
   }
 
   console.log(link.link ?? '');
-  if (link.expiresAt) {
+  if (isApiKeyAuth(token)) {
+    console.log(chalk.dim('Note: This link expires in 5 minutes.'));
+  } else if (link.expiresAt) {
     console.log(chalk.dim(`Note: This link expires at ${link.expiresAt}. Prior ${options.intent} links are expired.`));
   } else {
     console.log(chalk.dim(`Prior ${options.intent} links are expired.`));

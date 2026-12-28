@@ -53,7 +53,7 @@ export async function workosRequest<T>(options: WorkOSRequestOptions): Promise<T
     Authorization: `Bearer ${apiKey}`,
   };
 
-  const fetchOptions: RequestInit = { method, headers };
+  const fetchOptions: RequestInit = { method, headers, signal: AbortSignal.timeout(30_000) };
 
   if (body && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
     headers['Content-Type'] = 'application/json';
@@ -61,17 +61,18 @@ export async function workosRequest<T>(options: WorkOSRequestOptions): Promise<T
   }
 
   let response: Response;
+  let text: string;
   try {
     response = await fetch(url, fetchOptions);
-  } catch {
+    if (response.status === 204 || response.status === 202) return null as T;
+    text = await response.text();
+  } catch (error) {
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      throw new WorkOSApiError('WorkOS API request timed out.', 0, 'request_timeout');
+    }
     throw new WorkOSApiError('Failed to connect to WorkOS API. Check your internet connection.', 0);
   }
 
-  if (response.status === 204 || response.status === 202) {
-    return null as T;
-  }
-
-  const text = await response.text();
   let data: unknown;
   try {
     data = JSON.parse(text);

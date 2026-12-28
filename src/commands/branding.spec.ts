@@ -30,6 +30,8 @@ vi.mock('../lib/environment-target.js', async (importActual) => {
   };
 });
 
+const credentials = await import('../lib/credentials.js');
+const { setResourceApiKeyFlag } = await import('../lib/resource-auth.js');
 const { setOutputMode } = await import('../utils/output.js');
 const { CliExit } = await import('../utils/cli-exit.js');
 const { runBrandingGet, runBrandingSet } = await import('./branding.js');
@@ -56,6 +58,8 @@ describe('branding command', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    setResourceApiKeyFlag(undefined);
     setOutputMode('human');
   });
 
@@ -120,6 +124,18 @@ describe('branding command', () => {
       const options = mockGraphqlUpload.mock.calls[0][1] as { variables: { input: Record<string, unknown> } };
       return options.variables.input;
     }
+
+    it('uses a saved login for get and set despite an ambient key but refuses a flag', async () => {
+      vi.spyOn(credentials, 'hasCredentials').mockReturnValue(true);
+      vi.stubEnv('WORKOS_API_KEY', 'sk_test_ambient');
+      await runBrandingGet({});
+      await runBrandingSet({ logo: logoPath });
+      expect(mockRequireCommandToken).toHaveBeenCalledTimes(2);
+      expect(mockGraphqlUpload).toHaveBeenCalledOnce();
+      setResourceApiKeyFlag('sk_test_explicit');
+      await expect(runBrandingGet({})).rejects.toMatchObject({ context: { errorCode: 'api_key_unsupported' } });
+      expect(mockRequireCommandToken).toHaveBeenCalledTimes(2);
+    });
 
     it('reads the branding id, then uploads with a null placeholder per file', async () => {
       await runBrandingSet({ environmentId: 'env_1', logo: logoPath });

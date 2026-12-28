@@ -30,6 +30,18 @@ describe('workos-api', () => {
   }
 
   describe('workosRequest', () => {
+    it('bounds requests with a 30-second timeout', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout');
+      try {
+        mockFetch.mockResolvedValue(mockResponse(204, null));
+        await workosRequest({ method: 'GET', path: '/organizations', apiKey: 'sk_test' });
+        expect(timeout).toHaveBeenCalledWith(30_000);
+        expect(mockFetch.mock.calls[0][1].signal).toBe(timeout.mock.results[0].value);
+      } finally {
+        timeout.mockRestore();
+      }
+    });
+
     it('sets Authorization header with Bearer token', async () => {
       mockFetch.mockResolvedValue(mockResponse(200, { id: 'org_123' }));
       await workosRequest({ method: 'GET', path: '/organizations/org_123', apiKey: 'sk_test_abc' });
@@ -153,6 +165,31 @@ describe('workos-api', () => {
         expect(err.code).toBe('validation_error');
         expect(err.errors).toHaveLength(1);
       }
+    });
+
+    it.each([
+      ['fetch', 'TimeoutError'],
+      ['body', 'AbortError'],
+    ])('reports a request timeout during %s', async (stage, name) => {
+      const error = new DOMException('Request interrupted', name);
+      if (stage === 'fetch') {
+        mockFetch.mockRejectedValue(error);
+      } else {
+        mockFetch.mockResolvedValue(
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(error);
+              },
+            }),
+          ),
+        );
+      }
+      await expect(workosRequest({ method: 'GET', path: '/organizations', apiKey: 'sk_test' })).rejects.toMatchObject({
+        name: 'WorkOSApiError',
+        code: 'request_timeout',
+        message: 'WorkOS API request timed out.',
+      });
     });
 
     it('throws on network error', async () => {

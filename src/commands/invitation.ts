@@ -1,14 +1,8 @@
 /**
- * `workos invitation` — AuthKit user-invitation lifecycle on the dashboard
- * account plane.
+ * `workos invitation` manages AuthKit invitations. The API-key path can
+ * fetch an invitation directly by ID.
  *
- * Migrated from the API-key REST SDK (graphql-resource-migration Phase 4): the
- * subcommand surface (list/get/send/revoke/resend) is unchanged, but every
- * operation now runs catalog-backed dashboard operations with the user's OAuth
- * bearer. Output shapes are new curated shapes (approved breaking change); the
- * authoritative examples live in `invitation.spec.ts`.
- *
- * Backend divergences from REST (all loud, none faked):
+ * Dashboard behavior:
  * - `list` splits across two operations: env-wide vs by-org (`--org`).
  *   `--email` maps to the search variable; `--order` has no backing variable
  *   and was dropped.
@@ -24,10 +18,10 @@
  */
 
 import chalk from 'chalk';
-import { requireCommandToken } from '../lib/command-auth.js';
-import { resolveEnvironmentTarget } from '../lib/environment-target.js';
+import { isApiKeyAuth, type OperationAuth } from '../lib/resource-auth.js';
+import { getInvitation, withApiKey } from '../lib/api-key-operations/index.js';
 import { getOperation } from '../catalog/operation.js';
-import { runEnvScopedOperation, executeDashboardOperation } from '../lib/dashboard-operation.js';
+import { runEnvScopedOperation, executeDashboardOperation, resolveEnvScopedAuth } from '../lib/dashboard-operation.js';
 import { confirmDestructive } from '../catalog/confirm.js';
 import { isJsonMode, outputJson, outputSuccess, exitWithError } from '../utils/output.js';
 import { enumOut } from '../utils/output-conventions.js';
@@ -90,7 +84,7 @@ interface InvitationPage {
 
 /** Fetch one page of env-wide invitations (also backs `invitation get`). */
 async function fetchEnvironmentInvitations(
-  token: string,
+  token: OperationAuth,
   environmentId: string,
   variables: { search?: string; limit?: number; before?: string; after?: string },
 ): Promise<InvitationPage> {
@@ -122,7 +116,11 @@ export interface InvitationListOptions {
 }
 
 export async function runInvitationList(options: InvitationListOptions = {}): Promise<void> {
-  const token = await requireCommandToken();
+  const op = getOperation(options.org ? 'userlandUserInvitesByOrg' : 'userlandUserInvites');
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
+    forMutation: op.kind === 'mutation',
+  });
   const pageVariables = {
     ...(options.email ? { search: options.email } : {}),
     ...(options.limit !== undefined ? { limit: options.limit } : {}),
@@ -132,12 +130,6 @@ export async function runInvitationList(options: InvitationListOptions = {}): Pr
 
   let page: InvitationPage;
   if (options.org) {
-    const op = getOperation('userlandUserInvitesByOrg');
-    const { environmentId } = await resolveEnvironmentTarget(token, {
-      flagValue: options.environmentId,
-      forMutation: op.kind === 'mutation',
-    });
-
     const data = await executeDashboardOperation<{
       organization: {
         userlandUserInvites: {
@@ -166,11 +158,6 @@ export async function runInvitationList(options: InvitationListOptions = {}): Pr
       },
     };
   } else {
-    const op = getOperation('userlandUserInvites');
-    const { environmentId } = await resolveEnvironmentTarget(token, {
-      flagValue: options.environmentId,
-      forMutation: op.kind === 'mutation',
-    });
     page = await fetchEnvironmentInvitations(token, environmentId, pageVariables);
   }
 
@@ -193,18 +180,19 @@ export interface InvitationGetOptions {
 }
 
 export async function runInvitationGet(id: string, options: InvitationGetOptions = {}): Promise<void> {
-  const token = await requireCommandToken();
   const op = getOperation('userlandUserInvites');
 
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
     forMutation: op.kind === 'mutation',
   });
 
-  // There is no single-invitation operation, so filter the most recent page
-  // client-side — capped, never an unbounded scan.
-  const page = await fetchEnvironmentInvitations(token, environmentId, { limit: INVITATION_GET_SCAN_LIMIT });
-  const invitation = page.invitations.find((candidate) => candidate.id === id);
+  // Only dashboard sessions need the bounded list scan.
+  const invitation = isApiKeyAuth(token)
+    ? shapeInvitation(await withApiKey(token, (ctx) => getInvitation(ctx, id)))
+    : (await fetchEnvironmentInvitations(token, environmentId, { limit: INVITATION_GET_SCAN_LIMIT })).invitations.find(
+        (candidate) => candidate.id === id,
+      );
 
   if (!invitation) {
     exitWithError({

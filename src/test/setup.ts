@@ -1,5 +1,8 @@
 import { vi } from 'vitest';
 
+// Dashboard specs must never switch to live REST because of the invoking shell.
+delete process.env.WORKOS_API_KEY;
+
 /**
  * Global test setup — runs before every spec file.
  *
