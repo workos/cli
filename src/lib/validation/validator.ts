@@ -295,12 +295,24 @@ async function validateNextjsPagesRedirectPage(projectDir: string, issues: Valid
   let path = '/';
   try {
     const env = await readFile(join(projectDir, '.env.local'), 'utf-8');
-    const uri = env.match(/^NEXT_PUBLIC_WORKOS_REDIRECT_URI=(.+)$/m)?.[1].trim();
+    const value = env.match(/^NEXT_PUBLIC_WORKOS_REDIRECT_URI=(.+)$/m)?.[1].trim();
+    // dotenv strips one pair of matching quotes.
+    const uri = value?.replace(/^(['"])(.*)\1$/, '$2');
     if (uri) path = new URL(uri).pathname;
   } catch {
     // A missing file or an invalid URL is reported by the env checks.
   }
   const route = path.replace(/^\/+|\/+$/g, '');
+  // pages/api holds server endpoints: the browser never renders AuthKitProvider there.
+  if (route === 'api' || route.startsWith('api/')) {
+    issues.push({
+      type: 'env',
+      severity: 'error',
+      message: `The redirect URI path ${path} is an API route, which never renders AuthKitProvider`,
+      hint: 'Register a browser page instead: re-run the installer with --redirect-uri pointing at a page (the default / uses pages/index.tsx), or create that page under pages/ outside pages/api.',
+    });
+    return;
+  }
   const candidates = route ? [route, `${route}/index`] : ['index'];
   const patterns = candidates.map((c) => `{pages,src/pages}/${fg.escapePath(c)}.{ts,tsx,js,jsx,mdx}`);
   const pages = await fg(patterns, { cwd: projectDir });

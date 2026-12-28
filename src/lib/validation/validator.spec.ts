@@ -1542,12 +1542,29 @@ describe('validateInstallation', () => {
       },
     );
 
-    it('fails when the --redirect-uri path has no page, even with a root page', async () => {
-      fixture({ env: envWithRedirect('http://localhost:3000/missing') });
+    it.each([
+      ['unquoted', 'http://localhost:3000/missing'],
+      ['double-quoted', '"http://localhost:3000/missing"'],
+      ['single-quoted', "'http://localhost:3000/missing'"],
+    ])('fails when the %s --redirect-uri path has no page, even with a root page', async (_label, uri) => {
+      fixture({ env: envWithRedirect(uri) });
       const result = await validate();
       expect(result.passed).toBe(false);
       expect(result.issues).toContainEqual(
         expect.objectContaining({ severity: 'error', message: 'Missing page for the redirect URI path /missing' }),
+      );
+    });
+
+    it('fails for a redirect URI under pages/api, even when the API route exists', async () => {
+      fixture({ env: envWithRedirect('http://localhost:3000/api/auth') });
+      write('pages/api/auth.ts', 'export default function handler(req, res) { res.json({}); }');
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          severity: 'error',
+          message: 'The redirect URI path /api/auth is an API route, which never renders AuthKitProvider',
+        }),
       );
     });
 
