@@ -1585,6 +1585,51 @@ describe('validateInstallation', () => {
       expect(errors((await validate()).issues)).toEqual([]);
     });
 
+    const withTarget = (prelude: string, prop = 'redirectUri={target}') =>
+      `${prelude}\n${app(`<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} ${prop}>`)}`;
+
+    it('accepts spaces around = in the prop', async () => {
+      fixture({
+        appSource: withTarget(
+          'const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;',
+          'redirectUri = { target }',
+        ),
+      });
+      expect(errors((await validate()).issues)).toEqual([]);
+    });
+
+    it.each([
+      ['a hardcoded local const, despite an unrelated export of the same name', "'http://localhost:5173/callback'"],
+      ['a local const that appends to the env read', "process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI + '/wrong'"],
+    ])('fails for %s', async (_label, initializer) => {
+      fixture({ appSource: withTarget(`const target = ${initializer};`) });
+      write('lib/unused.js', 'export const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;');
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
+    });
+
+    it('accepts an aliased import from the module that exports the binding', async () => {
+      fixture({ appSource: withTarget("import { redirect as target } from '@/lib/auth';") });
+      write('lib/auth.ts', 'export const redirect = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;');
+      expect(errors((await validate()).issues)).toEqual([]);
+    });
+
+    it('fails when the imported module does not export the env read', async () => {
+      fixture({ appSource: withTarget("import { target } from '../lib/auth';") });
+      write('lib/auth.ts', "export const target = 'http://localhost:5173/callback';");
+      write('lib/unused.js', 'export const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;');
+      const result = await validate();
+      expect(result.issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
+    });
+
+    it('fails when the prop names a binding that is neither declared nor imported', async () => {
+      fixture({ appSource: withTarget('') });
+      write('lib/unused.js', 'export const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;');
+      const result = await validate();
+      expect(result.issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
+    });
+
     it('fails when there is no custom App file', async () => {
       fixture();
       rmSync(join(testDir, 'pages'), { recursive: true, force: true });
@@ -1640,9 +1685,9 @@ describe('validateInstallation', () => {
 
     it('accepts the redirect URI read from a shared client module', async () => {
       fixture({
-        appSource: app(
+        appSource: `import { authConfig } from '../lib/auth-config';\n${app(
           '<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={authConfig.redirectUri}>',
-        ),
+        )}`,
       });
       write(
         'lib/auth-config.ts',

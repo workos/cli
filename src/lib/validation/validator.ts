@@ -1,6 +1,6 @@
 import { open, readFile } from 'fs/promises';
 import { existsSync } from 'fs';
-import { join } from 'path';
+import { join, posix } from 'path';
 import fg from 'fast-glob';
 import type { ValidationResult, ValidationRules, ValidationIssue } from './types.js';
 import { runBuildValidation } from './build-validator.js';
@@ -326,7 +326,7 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
       message: `Client-side ${signInPath} route requires browser verification`,
       hint: `Open ${signInPath} while signed out and confirm it starts AuthKit sign-in without a click. Then set the app origin plus ${signInPath} as the Initiate login URI in the WorkOS dashboard; the installer leaves that setting unchanged.`,
     });
-  const { sources, complete } = await readClientSource(projectDir, prefix);
+  const { sources, files, complete } = await readClientSource(projectDir, prefix);
   if (!complete)
     issues.push({
       type: 'file',
@@ -344,11 +344,7 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
   if (!prefix) return;
   const expected = BROWSER_REDIRECT_ENV[prefix];
   // The Pages Router setup has only the prefixed var, so a literal URI would drift from the registered one.
-  if (
-    framework === 'nextjs-pages' &&
-    complete &&
-    !sources.some((content) => providerReadsEnv(content, expected, sources))
-  )
+  if (framework === 'nextjs-pages' && complete && !files.some((file) => providerReadsEnv(file, expected, files)))
     issues.push({
       type: 'pattern',
       severity: 'error',
@@ -375,32 +371,94 @@ const BROWSER_REDIRECT_ENV = {
   REACT_APP_: 'process.env.REACT_APP_WORKOS_REDIRECT_URI',
 } satisfies Record<NonNullable<ReturnType<typeof getClientEnvPrefix>>, string>;
 
+interface SourceFile {
+  /** Project-relative POSIX path, as fast-glob returns it. */
+  path: string;
+  content: string;
+}
+
 /**
- * Whether the AuthKitProvider rendered in this source gets its redirectUri
- * prop from envRead: directly, or through a const (or a const object's key)
- * bound to envRead in any client source.
+ * Whether the AuthKitProvider rendered in this file gets its redirectUri prop
+ * from exactly envRead: `redirectUri={envRead}`, or `redirectUri={name}` /
+ * `{name.key}` where name is declared in this file, or else imported from a
+ * client module that exports it, with envRead as its whole initializer.
  */
-function providerReadsEnv(source: string, envRead: string, sources: string[]): boolean {
-  const start = source.indexOf('<AuthKitProvider');
+function providerReadsEnv(file: SourceFile, envRead: string, files: SourceFile[]): boolean {
+  const start = file.content.indexOf('<AuthKitProvider');
   if (start === -1) return false;
   // The provider's props end where its first child or closing tag begins.
-  const end = source.indexOf('<', start + 1);
-  const tag = source.slice(start, end === -1 ? undefined : end);
-  const value = tag.match(/\bredirectUri=\{\s*([\w$.]+)\s*\}/)?.[1];
+  const end = file.content.indexOf('<', start + 1);
+  const tag = file.content.slice(start, end === -1 ? undefined : end);
+  const value = tag.match(/\bredirectUri\s*=\s*\{\s*([\w$.]+)\s*\}/)?.[1];
   if (!value) return false;
   if (value === envRead) return true;
-  const read = `${escapeRegExp(envRead)}(?![\\w$])`;
-  const declares = (name: string) => new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(name)}\\s*=`);
-  // `redirectUri={name}` with `const name = envRead`, here or in a shared module.
+
   const [name, key, ...rest] = value.split('.');
-  if (key === undefined) return sources.some((s) => new RegExp(`${declares(name).source}\\s*${read}`).test(s));
-  // `redirectUri={config.key}` with `const config = { key: envRead }`.
-  if (rest.length > 0) return false;
-  return sources.some((s) => declares(name).test(s) && new RegExp(`\\b${escapeRegExp(key)}\\s*:\\s*${read}`).test(s));
+  if (rest.length > 0 || !IDENTIFIER.test(name)) return false;
+  const readsEnv = (initializer: string | undefined) =>
+    initializer !== undefined && (key === undefined ? initializer === envRead : objectKeyIs(initializer, key, envRead));
+
+  // A declaration in the provider's own file wins over any other source.
+  const local = declarationInitializer(file.content, name);
+  if (local !== undefined) return readsEnv(local);
+
+  const imported = importedBinding(file.content, name);
+  if (!imported) return false;
+  const module = resolveModule(file.path, imported.specifier, files);
+  return module !== undefined && readsEnv(declarationInitializer(module.content, imported.exported, true));
 }
+
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** The trimmed initializer of `const|let|var name = …` (an object literal whole), if declared. */
+function declarationInitializer(source: string, name: string, exported = false): string | undefined {
+  const declaration = new RegExp(
+    `${exported ? '\\bexport\\s+' : '\\b'}(?:const|let|var)\\s+${escapeRegExp(name)}\\s*(?::[^=]+)?=\\s*`,
+  ).exec(source);
+  if (!declaration) return undefined;
+  const from = declaration.index + declaration[0].length;
+  if (source[from] !== '{') return source.slice(from).split(/[;\n]/, 1)[0].trim();
+  let depth = 0;
+  for (let i = from; i < source.length; i++) {
+    if (source[i] === '{') depth++;
+    else if (source[i] === '}' && --depth === 0) return source.slice(from, i + 1);
+  }
+  return undefined;
+}
+
+/** Whether an object literal's key is exactly value, with nothing appended. */
+function objectKeyIs(objectLiteral: string, key: string, value: string): boolean {
+  return new RegExp(`[{,]\\s*${escapeRegExp(key)}\\s*:\\s*${escapeRegExp(value)}\\s*[,}]`).test(objectLiteral);
+}
+
+/** The module and exported name behind a named import of local, e.g. `import { a as local } from './m'`. */
+function importedBinding(source: string, local: string): { specifier: string; exported: string } | undefined {
+  for (const [, names, specifier] of source.matchAll(/\bimport\s*(?:type\s*)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g)) {
+    for (const part of names.split(',')) {
+      const [exported, alias] = part
+        .trim()
+        .replace(/^type\s+/, '')
+        .split(/\s+as\s+/);
+      if ((alias ?? exported) === local) return { specifier, exported };
+    }
+  }
+  return undefined;
+}
+
+/** A relative or `@/` import resolved against the scanned client files. */
+function resolveModule(fromPath: string, specifier: string, files: SourceFile[]): SourceFile | undefined {
+  const bases = specifier.startsWith('.')
+    ? [posix.join(posix.dirname(fromPath), specifier)]
+    : specifier.startsWith('@/')
+      ? [specifier.slice(2), posix.join('src', specifier.slice(2))]
+      : [];
+  const extensions = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js', '/index.jsx'];
+  const candidates = new Set(bases.flatMap((base) => extensions.map((ext) => posix.normalize(base + ext))));
+  return files.find((file) => candidates.has(file.path));
 }
 
 /** A redirect URI env read, e.g. import.meta.env.VITE_WORKOS_REDIRECT_URI. */
@@ -440,7 +498,7 @@ async function readBoundedSource(path: string, limit: number): Promise<string | 
 async function readClientSource(
   projectDir: string,
   prefix: ReturnType<typeof getClientEnvPrefix>,
-): Promise<{ sources: string[]; complete: boolean }> {
+): Promise<{ sources: string[]; files: SourceFile[]; complete: boolean }> {
   const extension = '*.{ts,tsx,js,jsx,mjs,html,htm}';
   const files = fg.stream(
     prefix === 'REACT_APP_'
@@ -461,20 +519,21 @@ async function readClientSource(
       ],
     },
   );
-  const sources: string[] = [];
+  const read: SourceFile[] = [];
+  const result = (complete: boolean) => ({ sources: read.map((file) => file.content), files: read, complete });
   let remaining = MAX_SCAN_BYTES;
   try {
     for await (const file of files) {
-      if (sources.length >= MAX_SOURCE_FILES) return { sources, complete: false };
+      if (read.length >= MAX_SOURCE_FILES) return result(false);
       const content = await readBoundedSource(join(projectDir, String(file)), Math.min(MAX_SOURCE_BYTES, remaining));
-      if (content === undefined) return { sources, complete: false };
+      if (content === undefined) return result(false);
       remaining -= Buffer.byteLength(content);
-      sources.push(content);
+      read.push({ path: String(file), content });
     }
   } catch {
-    return { sources, complete: false };
+    return result(false);
   }
-  return { sources, complete: true };
+  return result(true);
 }
 
 /**
