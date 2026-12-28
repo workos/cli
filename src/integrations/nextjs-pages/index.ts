@@ -18,7 +18,7 @@ This is a Next.js app that uses the Pages Router only (no app/ directory). AuthK
 - Install @workos-inc/authkit-react with the project's package manager. Do not install @workos-inc/authkit-nextjs, and do not create an app/ directory, middleware, proxy, route handlers or server actions.
 - Wrap the app in AuthKitProvider in the custom App component (pages/_app.tsx, pages/_app.jsx, or the same file under src/pages). Create that file if the project has none, keeping any existing providers, global CSS imports and layout.
 - Read the installed env vars with process.env, which Next.js inlines into browser code at build time: clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} and redirectUri={process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI}. Pass redirectUri explicitly; it is the app root URL the installer registers. Do not use VITE_ or REACT_APP_ names or import.meta.env.
-- The redirect URI is the app root, and AuthKitProvider completes sign-in on whatever page loads there. Do not create a callback page or API route.
+- The redirect URI is the app root, and AuthKitProvider completes sign-in on whatever page loads there. Do not create a callback page or API route. If the project has no root page (pages/index.* or src/pages/index.*), create one, or sign-in returns to a 404.
 - The Pages Router renders on the server first. Use useAuth() only inside components rendered under AuthKitProvider, and keep window, document and localStorage access inside effects or event handlers. No "use client" directive is needed.
 - Add sign-in and sign-out controls with useAuth() (signIn(), signOut(), user, isLoading) on an existing page, such as the home page.
 - Do not add server-side auth: no getServerSideProps session checks and no pages/api token verification.

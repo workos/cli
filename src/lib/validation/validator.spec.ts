@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { validateFiles, validateInstallation, validatePackages } from './validator.js';
 import type { FileRule, PackageRule } from './types.js';
@@ -1440,10 +1440,12 @@ describe('validateInstallation', () => {
       env = 'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n',
       appPath = 'pages/_app.tsx',
       appSource = app(),
+      indexPage = true,
     } = {}) => {
       write('package.json', JSON.stringify({ dependencies, devDependencies }));
       write('.env.local', env);
       write(appPath, appSource);
+      if (indexPage) write(join(dirname(appPath), 'index.tsx'), 'export default function Home() { return null; }');
     };
     const errors = (issues: { severity: string }[]) => issues.filter((issue) => issue.severity === 'error');
     const validate = () => validateInstallation('nextjs-pages', testDir, { runBuild: false });
@@ -1503,6 +1505,28 @@ describe('validateInstallation', () => {
         'Missing environment variable: NEXT_PUBLIC_WORKOS_CLIENT_ID',
         'Missing environment variable: NEXT_PUBLIC_WORKOS_REDIRECT_URI',
       ]);
+    });
+
+    it.each(['pages/index.tsx', 'src/pages/index.jsx', 'pages/index.mdx'])(
+      'accepts %s as the page at the root redirect URI',
+      async (indexPath) => {
+        fixture({ appPath: indexPath.startsWith('src/') ? 'src/pages/_app.tsx' : 'pages/_app.tsx', indexPage: false });
+        write(indexPath, 'export default function Home() { return null; }');
+        expect(errors((await validate()).issues)).toEqual([]);
+      },
+    );
+
+    it('fails when no page serves the root redirect URI', async () => {
+      fixture({ indexPage: false });
+      write('pages/about.tsx', 'export default function About() { return null; }');
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          severity: 'error',
+          message: 'Missing root page: the redirect URI is the app root, and no page serves it',
+        }),
+      );
     });
 
     it('fails when the provider hardcodes the redirect URI instead of reading the installed env var', async () => {

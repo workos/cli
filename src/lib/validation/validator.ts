@@ -268,7 +268,10 @@ export async function validateFrameworkSpecific(framework: string, projectDir: s
       await validateClientOnlyApp(framework, projectDir, issues);
       break;
     case 'vanilla-js':
+      await validateClientOnlyApp(framework, projectDir, issues);
+      break;
     case 'nextjs-pages':
+      await validateNextjsPagesRootPage(projectDir, issues);
       await validateClientOnlyApp(framework, projectDir, issues);
       break;
     case 'react-router':
@@ -282,6 +285,18 @@ export async function validateFrameworkSpecific(framework: string, projectDir: s
   }
 
   return issues;
+}
+
+/** The registered redirect URI is the app root, so without a root page sign-in lands on a 404. */
+async function validateNextjsPagesRootPage(projectDir: string, issues: ValidationIssue[]) {
+  const rootPages = await fg('{pages,src/pages}/index.{ts,tsx,js,jsx,mdx}', { cwd: projectDir });
+  if (rootPages.length === 0)
+    issues.push({
+      type: 'file',
+      severity: 'error',
+      message: 'Missing root page: the redirect URI is the app root, and no page serves it',
+      hint: 'Create pages/index.tsx (or src/pages/index.tsx when the app uses src/pages). AuthKit returns there after sign-in.',
+    });
 }
 
 /** Check callback configuration, not whether arbitrary client routes execute. */
