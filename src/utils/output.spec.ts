@@ -113,6 +113,14 @@ describe('output', () => {
       spy.mockRestore();
     });
 
+    it('omits an undefined recovery from the JSON error', () => {
+      setOutputMode('json');
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      outputError({ code: 'test_error', message: 'something failed', recovery: undefined });
+      expect(spy.mock.calls[0][0]).toBe('{"error":{"code":"test_error","message":"something failed"}}');
+      spy.mockRestore();
+    });
+
     it('writes plain text to stderr in human mode', () => {
       setOutputMode('human');
       const spy = vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -3550,11 +3550,7 @@ async function runCli(): Promise<void> {
         success: false,
         options: { flags, reason: 'validation_error', errorCode: error.code },
       };
-      outputError({
-        code: error.code,
-        message: error.message,
-        ...(error.recovery ? { recovery: error.recovery } : {}),
-      });
+      outputError({ code: error.code, message: error.message, recovery: error.recovery });
     } else if (error instanceof PromptUnavailableError) {
       // A prompt was attempted where the user can't answer (--json, or non-TTY
       // stdin) on a direct command. Not a crash — surface a clear, structured
