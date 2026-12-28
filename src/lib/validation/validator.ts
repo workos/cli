@@ -328,12 +328,16 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
   if (!prefix) return;
   const expected = BROWSER_REDIRECT_ENV[prefix];
   // The Pages Router setup has only the prefixed var, so a literal URI would drift from the registered one.
-  if (framework === 'nextjs-pages' && complete && !sources.some((content) => content.includes(expected)))
+  if (
+    framework === 'nextjs-pages' &&
+    complete &&
+    !sources.some((content) => providerReadsEnv(content, expected, sources))
+  )
     issues.push({
       type: 'pattern',
       severity: 'error',
-      message: `The AuthKit client does not read ${expected}`,
-      hint: `Pass redirectUri={${expected}} to AuthKitProvider. It holds the app root URL the installer registered.`,
+      message: `The AuthKitProvider redirectUri prop does not read ${expected}`,
+      hint: `Pass redirectUri={${expected}} to AuthKitProvider, directly or through a const bound to it. It holds the redirect URI the installer registered.`,
     });
   const reads = new Set(
     sources.flatMap((content) => [...content.matchAll(REDIRECT_ENV_REFERENCE)].map(([read]) => read)),
@@ -354,6 +358,34 @@ const BROWSER_REDIRECT_ENV = {
   VITE_: 'import.meta.env.VITE_WORKOS_REDIRECT_URI',
   REACT_APP_: 'process.env.REACT_APP_WORKOS_REDIRECT_URI',
 } satisfies Record<NonNullable<ReturnType<typeof getClientEnvPrefix>>, string>;
+
+/**
+ * Whether the AuthKitProvider rendered in this source gets its redirectUri
+ * prop from envRead: directly, or through a const (or a const object's key)
+ * bound to envRead in any client source.
+ */
+function providerReadsEnv(source: string, envRead: string, sources: string[]): boolean {
+  const start = source.indexOf('<AuthKitProvider');
+  if (start === -1) return false;
+  // The provider's props end where its first child or closing tag begins.
+  const end = source.indexOf('<', start + 1);
+  const tag = source.slice(start, end === -1 ? undefined : end);
+  const value = tag.match(/\bredirectUri=\{\s*([\w$.]+)\s*\}/)?.[1];
+  if (!value) return false;
+  if (value === envRead) return true;
+  const read = `${escapeRegExp(envRead)}(?![\\w$])`;
+  const declares = (name: string) => new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(name)}\\s*=`);
+  // `redirectUri={name}` with `const name = envRead`, here or in a shared module.
+  const [name, key, ...rest] = value.split('.');
+  if (key === undefined) return sources.some((s) => new RegExp(`${declares(name).source}\\s*${read}`).test(s));
+  // `redirectUri={config.key}` with `const config = { key: envRead }`.
+  if (rest.length > 0) return false;
+  return sources.some((s) => declares(name).test(s) && new RegExp(`\\b${escapeRegExp(key)}\\s*:\\s*${read}`).test(s));
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /** A redirect URI env read, e.g. import.meta.env.VITE_WORKOS_REDIRECT_URI. */
 const REDIRECT_ENV_REFERENCE = /(?:import\.meta\.env|process\.env)\.\w*WORKOS_REDIRECT_URI\b/g;

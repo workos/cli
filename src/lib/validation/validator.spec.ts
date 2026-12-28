@@ -1529,20 +1529,38 @@ describe('validateInstallation', () => {
       );
     });
 
-    it('fails when the provider hardcodes the redirect URI instead of reading the installed env var', async () => {
+    const PROP_ERROR = 'The AuthKitProvider redirectUri prop does not read process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI';
+
+    it.each([
+      ['hardcodes the URI', '"http://localhost:3000/"'],
+      ['reads a different env var', '{process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI_OLD}'],
+    ])('fails when the provider prop %s', async (_label, prop) => {
       fixture({
-        appSource: app(
-          `<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri="http://localhost:3000/">`,
-        ),
+        appSource: app(`<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri=${prop}>`),
       });
       const result = await validate();
       expect(result.passed).toBe(false);
-      expect(result.issues).toContainEqual(
-        expect.objectContaining({
-          severity: 'error',
-          message: 'The AuthKit client does not read process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI',
-        }),
+      expect(result.issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
+    });
+
+    it('fails when only an unrelated file reads the env var and the prop is hardcoded', async () => {
+      fixture({
+        appSource: app(
+          `<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri="http://localhost:5173/callback">`,
+        ),
+      });
+      write('lib/unused.js', 'export const redirect = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;');
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
+    });
+
+    it('accepts a same-file const bound to the env var', async () => {
+      const source = app(
+        `<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={redirectUri}>`,
       );
+      fixture({ appSource: `const redirectUri = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;\n${source}` });
+      expect(errors((await validate()).issues)).toEqual([]);
     });
 
     it('fails when there is no custom App file', async () => {
