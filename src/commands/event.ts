@@ -1,11 +1,8 @@
 /**
  * `workos event` — environment event log on the dashboard account plane.
  *
- * Migrated from the API-key REST SDK (graphql-resource-migration Phase 6): the
- * subcommand surface (`list`) is unchanged, but the listing now runs the
- * catalog-backed environment-events operation with the user's OAuth bearer.
- * Output shapes are new curated shapes (approved breaking change); the
- * authoritative examples live in `event.spec.ts`.
+ * The dashboard returns newest first. With an API key, /events returns
+ * oldest first; --after advances in the corresponding direction.
  *
  * Backend divergences from REST (all loud, none faked):
  * - `--org` was DROPPED: the backing operation's vendored document declares no
@@ -72,8 +69,8 @@ export async function runEventList(options: EventListOptions): Promise<void> {
     environmentId,
     names: options.events,
     // The GraphQL connection is newest-first. Its `before` cursor advances to
-    // older rows, which is the CLI's next page and therefore the cursor exposed
-    // as `after` in the public contract inherited from REST.
+    // older rows, which the CLI exposes as `after`. The API-key adapter
+    // maps this back to REST's forward `after` cursor.
     ...(options.after ? { before: options.after } : {}),
     ...(options.rangeStart ? { rangeStart: options.rangeStart } : {}),
     ...(options.rangeEnd ? { rangeEnd: options.rangeEnd } : {}),

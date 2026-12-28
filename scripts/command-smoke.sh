@@ -11,10 +11,8 @@
 # POSIX sh only: this runs in debian-slim and Alpine containers (no bash)
 # and under Git Bash on the Windows runners.
 #
-# When WORKOS_API_KEY is provided, an authenticated section also runs: a list
-# against a still-REST resource command (migrated resource commands take the
-# dashboard session and refuse API keys) plus a create → get → delete
-# organization round-trip through `workos api`, the raw-REST escape hatch.
+# With WORKOS_API_KEY, also run an authenticated connection list and a
+# create → get → delete organization round-trip through `workos api`.
 # CI passes a dedicated staging-environment key; fork PRs receive no secrets
 # and skip it. The offline contract checks always run with the key withheld, so the
 # exit-4 assertion stays deterministic.
@@ -208,10 +206,8 @@ if [ -n "$SMOKE_API_KEY" ]; then
   esac
   if [ "$code" -eq 0 ] && [ "$json_ok" -eq 1 ]; then pass "authenticated connection list exits 0 with data"; else fail "authenticated connection list (exit $code): $(cat "$err_file")"; fi
 
-  # The write round-trip goes through `workos api`: organization is on the
-  # dashboard plane now, and every other still-REST create needs an org id
-  # this script can no longer mint. `api` pretty-prints, hence the space-
-  # tolerant id parse. -y because mutating api calls refuse otherwise.
+  # `workos api` pretty-prints, so allow spaces when parsing the ID.
+  # Mutating API calls require -y in non-interactive mode.
   ORG_NAME="cli-smoke-$$-$(date +%s)"
   out=$(WORKOS_API_KEY="$SMOKE_API_KEY" "$BIN" api /organizations -d "{\"name\":\"$ORG_NAME\"}" -y --insecure-storage 2>"$err_file")
   code=$?

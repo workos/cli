@@ -2,11 +2,8 @@
  * `workos config` — additive AuthKit app-config conveniences on the dashboard
  * account plane.
  *
- * Migrated from the API-key REST plane (graphql-resource-migration Phase 7):
- * the subcommand surface (redirect add / cors add / homepage-url set) is
- * unchanged, but every operation now runs catalog-backed dashboard operations
- * with the user's OAuth bearer. Output shapes are new curated shapes (approved
- * breaking change); the authoritative examples live in `config.spec.ts`.
+ * API keys use native additive endpoints. Dashboard sessions merge each
+ * addition into the existing configuration before replacing the list.
  *
  * Backend divergences from REST (all loud, none faked):
  * - The REST redirect/CORS endpoints were additive; the dashboard plane only
@@ -27,10 +24,10 @@
  */
 
 import chalk from 'chalk';
-import { requireCommandToken } from '../lib/command-auth.js';
-import { resolveEnvironmentTarget } from '../lib/environment-target.js';
 import { getOperation } from '../catalog/operation.js';
-import { executeDashboardOperation } from '../lib/dashboard-operation.js';
+import { executeDashboardOperation, resolveEnvScopedAuth } from '../lib/dashboard-operation.js';
+import { isApiKeyAuth } from '../lib/resource-auth.js';
+import { addConfigEntry, setHomepageUrl, withApiKey } from '../lib/api-key-operations/index.js';
 import { isJsonMode, outputJson, outputSuccess, exitWithError } from '../utils/output.js';
 import { rejectWildcardOrigins } from './authkit.js';
 
@@ -53,15 +50,18 @@ export interface ConfigRedirectAddOptions {
 }
 
 export async function runConfigRedirectAdd(uri: string, options: ConfigRedirectAddOptions = {}): Promise<void> {
-  const token = await requireCommandToken();
   const readOp = getOperation('redirectUris');
   const writeOp = getOperation('setRedirectUris');
 
   // The subcommand as a whole mutates: pre-validate the resolved target.
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
     forMutation: writeOp.kind === 'mutation',
   });
+
+  if (isApiKeyAuth(token)) {
+    return reportRedirectAdd(uri, await withApiKey(token, (ctx) => addConfigEntry(ctx, { uri })));
+  }
 
   // READ: the current full list (the backing setter replaces the whole list).
   const current = await executeDashboardOperation<{
@@ -81,14 +81,7 @@ export async function runConfigRedirectAdd(uri: string, options: ConfigRedirectA
     });
   }
 
-  if (existing.some((node) => node.uri === uri)) {
-    if (isJsonMode()) {
-      outputJson({ uri, alreadyExists: true });
-    } else {
-      console.log(chalk.yellow('Redirect URI already exists (no change)'));
-    }
-    return;
-  }
+  if (existing.some((node) => node.uri === uri)) return reportRedirectAdd(uri, true);
 
   // MERGE-WRITE: existing entries keep their id/isDefault; the new URI rides
   // along without a default marker.
@@ -116,11 +109,13 @@ export async function runConfigRedirectAdd(uri: string, options: ConfigRedirectA
     exitWithError({ code: 'invalid_redirect_uri', message: detail });
   }
 
-  if (isJsonMode()) {
-    outputJson({ uri, alreadyExists: false });
-    return;
-  }
-  outputSuccess(`Added redirect URI ${chalk.bold(uri)}`);
+  reportRedirectAdd(uri, false);
+}
+
+function reportRedirectAdd(uri: string, alreadyExists: boolean): void {
+  if (isJsonMode()) outputJson({ uri, alreadyExists });
+  else if (alreadyExists) console.log(chalk.yellow('Redirect URI already exists (no change)'));
+  else outputSuccess(`Added redirect URI ${chalk.bold(uri)}`);
 }
 
 export interface ConfigCorsAddOptions {
@@ -130,15 +125,18 @@ export interface ConfigCorsAddOptions {
 
 export async function runConfigCorsAdd(origin: string, options: ConfigCorsAddOptions = {}): Promise<void> {
   rejectWildcardOrigins([origin]);
-  const token = await requireCommandToken();
   const readOp = getOperation('corsConfig');
   const writeOp = getOperation('updateCorsConfig');
 
   // The subcommand as a whole mutates: pre-validate the resolved target.
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
     forMutation: writeOp.kind === 'mutation',
   });
+
+  if (isApiKeyAuth(token)) {
+    return reportCorsAdd(origin, await withApiKey(token, (ctx) => addConfigEntry(ctx, { origin })));
+  }
 
   // READ: the current full list (the backing setter replaces the whole list;
   // origins are unpaginated).
@@ -147,14 +145,7 @@ export async function runConfigCorsAdd(origin: string, options: ConfigCorsAddOpt
   }>(readOp, { token, variables: { environmentId }, environmentId });
 
   const existing = current.webOrigins?.webOrigins?.origins ?? [];
-  if (existing.includes(origin)) {
-    if (isJsonMode()) {
-      outputJson({ origin, alreadyExists: true });
-    } else {
-      console.log(chalk.yellow('CORS origin already exists (no change)'));
-    }
-    return;
-  }
+  if (existing.includes(origin)) return reportCorsAdd(origin, true);
 
   // MERGE-WRITE: append and set the whole list.
   const data = await executeDashboardOperation<{
@@ -172,11 +163,13 @@ export async function runConfigCorsAdd(origin: string, options: ConfigCorsAddOpt
     exitWithError({ code: 'invalid_web_origin', message: detail });
   }
 
-  if (isJsonMode()) {
-    outputJson({ origin, alreadyExists: false });
-    return;
-  }
-  outputSuccess(`Added CORS origin ${chalk.bold(origin)}`);
+  reportCorsAdd(origin, false);
+}
+
+function reportCorsAdd(origin: string, alreadyExists: boolean): void {
+  if (isJsonMode()) outputJson({ origin, alreadyExists });
+  else if (alreadyExists) console.log(chalk.yellow('CORS origin already exists (no change)'));
+  else outputSuccess(`Added CORS origin ${chalk.bold(origin)}`);
 }
 
 export interface ConfigHomepageUrlSetOptions {
@@ -185,15 +178,26 @@ export interface ConfigHomepageUrlSetOptions {
 }
 
 export async function runConfigHomepageUrlSet(url: string, options: ConfigHomepageUrlSetOptions = {}): Promise<void> {
-  const token = await requireCommandToken();
   const lookupOp = getOperation('defaultAuthkitApplication');
   const writeOp = getOperation('updateAuthkitApplication');
 
   // The subcommand as a whole mutates: pre-validate the resolved target.
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
     forMutation: writeOp.kind === 'mutation',
   });
+
+  // API-key path: REST sets the key environment's AuthKit homepage directly
+  // and never exposes the application's ID, so `applicationId` is null.
+  if (isApiKeyAuth(token)) {
+    await withApiKey(token, (ctx) => setHomepageUrl(ctx, url));
+    if (isJsonMode()) {
+      outputJson({ homepageUrl: url, applicationId: null });
+      return;
+    }
+    outputSuccess(`Set homepage URL to ${chalk.bold(url)}`);
+    return;
+  }
 
   // Step 1: resolve the environment's AuthKit application — the update is
   // keyed by application ID, and this is the application the REST endpoint

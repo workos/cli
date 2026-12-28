@@ -1,12 +1,8 @@
 /**
  * `workos role` — RBAC role management on the dashboard account plane.
  *
- * Migrated from the API-key REST SDK (graphql-resource-migration Phase 5): the
- * subcommand surface (list/get/create/update/delete/set-permissions/
- * add-permission/remove-permission) is unchanged, but every operation now runs
- * catalog-backed dashboard operations with the user's OAuth bearer. Output
- * shapes are new curated shapes (approved breaking change); the authoritative
- * examples live in `role.spec.ts`.
+ * With an API key, grants and organization revocations change one permission
+ * directly, without rewriting role metadata or the full permission list.
  *
  * Backend divergences from REST (all loud, none faked):
  * - The backing mutations are ID-keyed while the frozen grammar is slug-keyed,
@@ -29,9 +25,9 @@
  */
 
 import chalk from 'chalk';
-import { requireCommandToken } from '../lib/command-auth.js';
-import { resolveEnvironmentTarget } from '../lib/environment-target.js';
-import { runEnvScopedOperation, executeDashboardOperation } from '../lib/dashboard-operation.js';
+import { isApiKeyAuth, type OperationAuth } from '../lib/resource-auth.js';
+import { changeRolePermission, withApiKey } from '../lib/api-key-operations/index.js';
+import { runEnvScopedOperation, executeDashboardOperation, resolveEnvScopedAuth } from '../lib/dashboard-operation.js';
 import { getOperation } from '../catalog/operation.js';
 import { confirmDestructive, requireConfirmationFlag } from '../catalog/confirm.js';
 import { isJsonMode, outputJson, outputSuccess, exitWithError } from '../utils/output.js';
@@ -46,7 +42,7 @@ interface RoleNode {
   description?: string | null;
   state?: string | null;
   type?: string | null;
-  permissions?: Array<{ id: string; slug: string }> | null;
+  permissions?: Array<{ id: string | null; slug: string }> | null;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
@@ -77,7 +73,7 @@ type ShapedRole = ReturnType<typeof shapeRole>;
  * includes environment roles the organization inherits — org-scoped mutations
  * must therefore check `type` before acting (see {@link requireOrgScopedRole}).
  */
-async function fetchRoles(token: string, environmentId: string, orgId: string | undefined): Promise<RoleNode[]> {
+async function fetchRoles(token: OperationAuth, environmentId: string, orgId: string | undefined): Promise<RoleNode[]> {
   if (orgId) {
     const op = getOperation('rolesForOrganization');
     const data = await executeDashboardOperation<{ rolesForOrganization: { roles: RoleNode[] } | null }>(op, {
@@ -99,13 +95,17 @@ async function fetchRoles(token: string, environmentId: string, orgId: string | 
 
 /** Resolve a slug within the scope's role list, or exit not_found. */
 async function requireRoleBySlug(
-  token: string,
+  token: OperationAuth,
   environmentId: string,
   orgId: string | undefined,
   slug: string,
 ): Promise<RoleNode> {
   const roles = await fetchRoles(token, environmentId, orgId);
-  const role = roles.find((candidate) => candidate.slug === slug);
+  const matching = roles.filter((candidate) => candidate.slug === slug);
+  const role =
+    (orgId && isApiKeyAuth(token)
+      ? matching.find((candidate) => enumOut(candidate.type) === 'organization')
+      : undefined) ?? matching[0];
   if (!role) {
     exitWithError({
       code: 'not_found',
@@ -170,12 +170,10 @@ export interface RoleScopeOptions {
 }
 
 export async function runRoleList(options: RoleScopeOptions = {}): Promise<void> {
-  const token = await requireCommandToken();
-
   // Environment-scoped read: both list ops take the resolved ID as a variable
   // and it rides as the environment header.
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
     forMutation: false,
   });
 
@@ -193,10 +191,8 @@ export async function runRoleList(options: RoleScopeOptions = {}): Promise<void>
 }
 
 export async function runRoleGet(slug: string, options: RoleScopeOptions = {}): Promise<void> {
-  const token = await requireCommandToken();
-
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
     forMutation: false,
   });
 
@@ -266,9 +262,9 @@ export async function runRoleCreate(options: RoleCreateOptions): Promise<void> {
  * mutation (the list that was sent, or the pre-mutation list when none was).
  */
 async function executeRoleUpdate(
-  token: string,
+  token: OperationAuth,
   environmentId: string,
-  input: { roleId: string; name: string; description?: string; permissions?: string[] },
+  input: { roleId: string; name?: string; description?: string; permissions?: string[] },
   slug: string,
   effectivePermissions: string[],
 ): Promise<ShapedRole> {
@@ -285,6 +281,7 @@ async function executeRoleUpdate(
   if (result.__typename !== 'RoleUpdated' || !('role' in result)) {
     exitWithError({ code: 'unexpected_result', message: `Could not update role "${slug}".` });
   }
+  if (isApiKeyAuth(token)) return shapeRole(result.role);
   return { ...shapeRole(result.role), permissions: effectivePermissions };
 }
 
@@ -321,11 +318,9 @@ export async function runRoleUpdate(slug: string, options: RoleUpdateOptions = {
   // require-flag: a privilege change; non-interactive callers must pass --yes.
   await requireConfirmationFlag(options, { action: `update role ${slug}` });
 
-  const token = await requireCommandToken();
-
   // Environment-scoped mutation: pre-validated resolved target as header.
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
     forMutation: true,
   });
 
@@ -339,7 +334,9 @@ export async function runRoleUpdate(slug: string, options: RoleUpdateOptions = {
   const updated = await executeRoleUpdate(
     token,
     environmentId,
-    mergedUpdateInput(role, { name: options.name, description: options.description }),
+    isApiKeyAuth(token)
+      ? { roleId: role.id, name: options.name, description: options.description }
+      : mergedUpdateInput(role, options),
     slug,
     permissionSlugsOf(role), // permissions unchanged by this input
   );
@@ -364,12 +361,11 @@ export async function runRoleDelete(slug: string, options: RoleDeleteOptions): P
     action: `delete role ${slug} — this permanently removes the role and unassigns its members`,
   });
 
-  const token = await requireCommandToken();
   const op = getOperation('deleteRole');
 
   // Environment-scoped mutation: pre-validated resolved target as header.
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
     forMutation: op.kind === 'mutation',
   });
 
@@ -403,6 +399,11 @@ export interface RolePermissionsOptions extends RoleScopeOptions {
   json?: boolean;
 }
 
+function replacePermissions(token: OperationAuth, environmentId: string, role: RoleNode, permissions: string[]) {
+  const input = isApiKeyAuth(token) ? { roleId: role.id } : mergedUpdateInput(role, {});
+  return executeRoleUpdate(token, environmentId, { ...input, permissions }, role.slug, permissions);
+}
+
 export async function runRoleSetPermissions(
   slug: string,
   permissions: string[],
@@ -411,10 +412,8 @@ export async function runRoleSetPermissions(
   // require-flag: a privilege change; non-interactive callers must pass --yes.
   await requireConfirmationFlag(options, { action: `replace the permissions on role ${slug}` });
 
-  const token = await requireCommandToken();
-
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
     forMutation: true,
   });
 
@@ -423,13 +422,7 @@ export async function runRoleSetPermissions(
     requireOrgScopedRole(role, slug, options.org);
   }
 
-  const updated = await executeRoleUpdate(
-    token,
-    environmentId,
-    { ...mergedUpdateInput(role, {}), permissions },
-    slug,
-    permissions,
-  );
+  const updated = await replacePermissions(token, environmentId, role, permissions);
 
   if (isJsonMode()) {
     outputJson({ role: updated });
@@ -440,6 +433,41 @@ export async function runRoleSetPermissions(
   );
 }
 
+async function changePermission(
+  slug: string,
+  permissionSlug: string,
+  options: RolePermissionsOptions,
+  action: 'add' | 'remove',
+): Promise<ShapedRole> {
+  const { token, environmentId } = await resolveEnvScopedAuth({
+    environmentId: options.environmentId,
+    forMutation: true,
+  });
+
+  if (isApiKeyAuth(token)) {
+    const role = await withApiKey(token, (ctx) =>
+      changeRolePermission(ctx, { slug, organizationId: options.org }, permissionSlug, action),
+    );
+    return shapeRole(role);
+  }
+
+  // Only the dashboard needs a role ID and the complete replacement list.
+  const role = await requireRoleBySlug(token, environmentId, options.org, slug);
+  if (options.org) requireOrgScopedRole(role, slug, options.org);
+  const current = permissionSlugsOf(role);
+  if (action === 'remove' && !current.includes(permissionSlug)) {
+    exitWithError({
+      code: 'not_found',
+      message: `Role "${slug}" does not have permission "${permissionSlug}".`,
+    });
+  }
+  const permissions =
+    action === 'add'
+      ? [...new Set([...current, permissionSlug])]
+      : current.filter((candidate) => candidate !== permissionSlug);
+  return replacePermissions(token, environmentId, role, permissions);
+}
+
 export async function runRoleAddPermission(
   slug: string,
   permissionSlug: string,
@@ -447,31 +475,7 @@ export async function runRoleAddPermission(
 ): Promise<void> {
   // require-flag: a privilege change; non-interactive callers must pass --yes.
   await requireConfirmationFlag(options, { action: `add permission ${permissionSlug} to role ${slug}` });
-
-  const token = await requireCommandToken();
-
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
-    forMutation: true,
-  });
-
-  const role = await requireRoleBySlug(token, environmentId, options.org, slug);
-  if (options.org) {
-    requireOrgScopedRole(role, slug, options.org);
-  }
-
-  // The backing mutation carries the FULL permission list — merge (deduped)
-  // rather than sending just the addition.
-  const current = permissionSlugsOf(role);
-  const permissions = [...new Set([...current, permissionSlug])];
-
-  const updated = await executeRoleUpdate(
-    token,
-    environmentId,
-    { ...mergedUpdateInput(role, {}), permissions },
-    slug,
-    permissions,
-  );
+  const updated = await changePermission(slug, permissionSlug, options, 'add');
 
   if (isJsonMode()) {
     outputJson({ role: updated });
@@ -492,33 +496,7 @@ export async function runRoleRemovePermission(
 ): Promise<void> {
   // require-flag: a privilege change; non-interactive callers must pass --yes.
   await requireConfirmationFlag(options, { action: `remove permission ${permissionSlug} from role ${slug}` });
-
-  const token = await requireCommandToken();
-
-  const { environmentId } = await resolveEnvironmentTarget(token, {
-    flagValue: options.environmentId,
-    forMutation: true,
-  });
-
-  const role = await requireRoleBySlug(token, environmentId, options.org, slug);
-  requireOrgScopedRole(role, slug, options.org);
-
-  const current = permissionSlugsOf(role);
-  if (!current.includes(permissionSlug)) {
-    exitWithError({
-      code: 'not_found',
-      message: `Role "${slug}" does not have permission "${permissionSlug}".`,
-    });
-  }
-  const permissions = current.filter((candidate) => candidate !== permissionSlug);
-
-  const updated = await executeRoleUpdate(
-    token,
-    environmentId,
-    { ...mergedUpdateInput(role, {}), permissions },
-    slug,
-    permissions,
-  );
+  const updated = await changePermission(slug, permissionSlug, options, 'remove');
 
   if (isJsonMode()) {
     outputJson({ role: updated });
