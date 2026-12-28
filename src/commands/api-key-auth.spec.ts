@@ -1093,8 +1093,14 @@ describe('resource commands with an API key', () => {
       expect(deleted).toEqual({ deleted: 'dom_2' });
     });
 
-    it.each(['redirect', 'logout', 'cors'])('validates the full %s replacement before any writes', async (kind) => {
-      const uris = ['https://example.com', 'not-a-url'];
+    it.each([
+      ['redirect', 'not-a-url', 'invalid_redirect_uri'],
+      ['logout', 'not-a-url', 'invalid_logout_uri'],
+      ['redirect', 'com.example.myapp://callback with spaces', 'invalid_redirect_uri'],
+      ['cors', 'not-a-url', 'invalid_web_origin'],
+      ['cors', 'com.example.myapp://callback', 'invalid_web_origin'],
+    ])('rejects an invalid %s entry (%s) before any writes', async (kind, invalid, code) => {
+      const uris = ['https://example.com', invalid];
       const error = await expectExit(() =>
         kind === 'redirect'
           ? runAuthkitRedirectUrisSet({ uris })
@@ -1102,8 +1108,27 @@ describe('resource commands with an API key', () => {
             ? runAuthkitLogoutUrisSet({ uris })
             : runAuthkitCorsSet({ origins: uris }),
       );
-      expect(error.code).toBe(kind === 'cors' ? 'invalid_web_origin' : 'invalid_uri');
+      expect(error.code).toBe(code);
       expect(rest.calls).toEqual([]);
+    });
+
+    it.each([
+      ['redirect', 'com.example.myapp://callback'],
+      ['logout', 'com.example.myapp://signed-out'],
+    ])('sets a native app %s URI without rewriting the scheme', async (kind, uri) => {
+      const path = `/user_management/${kind}_uris`;
+      const saved: Array<{ id: string; uri: string; default: boolean }> = [];
+      rest.respond({
+        [`GET ${path}`]: () => restList(saved),
+        [`POST ${path}`]: () => {
+          saved.push({ id: 'uri_1', uri, default: true });
+          return saved[0];
+        },
+      });
+      const set = kind === 'redirect' ? runAuthkitRedirectUrisSet : runAuthkitLogoutUrisSet;
+      const result = await json(() => set({ uris: [uri] }));
+      expect(rest.callsTo(`POST ${path}`).map((call) => call.body)).toEqual([{ uri }]);
+      expect(result[`${kind}Uris`]).toEqual([{ id: 'uri_1', uri, isDefault: true }]);
     });
 
     it('preserves WorkOS wildcard hosts and loopback ports when validating URI lists', async () => {
