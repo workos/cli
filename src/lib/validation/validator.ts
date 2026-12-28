@@ -312,6 +312,14 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
     });
   if (!prefix) return;
   const expected = BROWSER_REDIRECT_ENV[prefix];
+  // The Pages Router setup has only the prefixed var, so a literal URI would drift from the registered one.
+  if (framework === 'nextjs-pages' && complete && !sources.some((content) => content.includes(expected)))
+    issues.push({
+      type: 'pattern',
+      severity: 'error',
+      message: `The AuthKit client does not read ${expected}`,
+      hint: `Pass redirectUri={${expected}} to AuthKitProvider. It holds the app root URL the installer registered.`,
+    });
   const reads = new Set(
     sources.flatMap((content) => [...content.matchAll(REDIRECT_ENV_REFERENCE)].map(([read]) => read)),
   );

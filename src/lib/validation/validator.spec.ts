@@ -1505,6 +1505,22 @@ describe('validateInstallation', () => {
       ]);
     });
 
+    it('fails when the provider hardcodes the redirect URI instead of reading the installed env var', async () => {
+      fixture({
+        appSource: app(
+          `<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri="http://localhost:3000/">`,
+        ),
+      });
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          severity: 'error',
+          message: 'The AuthKit client does not read process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI',
+        }),
+      );
+    });
+
     it('fails when there is no custom App file', async () => {
       fixture();
       rmSync(join(testDir, 'pages'), { recursive: true, force: true });
