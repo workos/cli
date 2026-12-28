@@ -30,6 +30,13 @@ import { writeEnvFile, writeEnvLocal } from './env-writer.js';
  *
  * @returns A detailed summary of what was done and next steps
  */
+/**
+ * Integrations whose validation rules gate the install: errors feed the agent's
+ * retries, and errors that survive them fail the install before any dashboard
+ * URL setup.
+ */
+const BLOCKING_VALIDATION_INTEGRATIONS: ReadonlySet<string> = new Set(['nextjs', 'nextjs-pages']);
+
 export async function runAgentInstaller(config: FrameworkConfig, options: InstallerOptions): Promise<string> {
   // Emit status for UI adapters to render
   options.emitter?.emit('status', {
@@ -178,12 +185,11 @@ export async function runAgentInstaller(config: FrameworkConfig, options: Instal
           const quickPrompt = await quickCheckValidateAndFormat(workingDirectory);
           const security = await runInstallSecurityChecks(integration, workingDirectory);
           // Only the Next.js rules were curated for a blocking gate in this installer.
-          const errors =
-            integration === 'nextjs'
-              ? (await validateInstallation(integration, workingDirectory, { runBuild: false })).issues.filter(
-                  (issue) => issue.severity === 'error',
-                )
-              : [];
+          const errors = BLOCKING_VALIDATION_INTEGRATIONS.has(integration)
+            ? (await validateInstallation(integration, workingDirectory, { runBuild: false })).issues.filter(
+                (issue) => issue.severity === 'error',
+              )
+            : [];
           if (quickPrompt === null && security.blocking.length === 0 && errors.length === 0) return null;
           const completenessPrompt = errors.map((issue) => `${issue.message}. ${issue.hint ?? ''}`).join('\n');
           return [quickPrompt, completenessPrompt, formatSecurityFindingsForAgent(security.findings)]
@@ -254,7 +260,7 @@ export async function runAgentInstaller(config: FrameworkConfig, options: Instal
       await analytics.shutdown('error');
       throw new Error(formatBlockingSecurityError(security.blocking));
     }
-    if (integration === 'nextjs' && !validationResult.passed) {
+    if (BLOCKING_VALIDATION_INTEGRATIONS.has(integration) && !validationResult.passed) {
       await analytics.shutdown('error');
       throw new Error(
         `Installation validation failed:\n${validationResult.issues

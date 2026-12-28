@@ -141,7 +141,7 @@ describe('getNextJsRouter', () => {
     mockDetection({ pages, app });
     await expect(getNextJsRouter({ installDir: '/proj', router: 'pages' })).rejects.toMatchObject({
       code: 'unsupported_nextjs_router',
-      message: expect.stringContaining('only for projects that use the Pages Router alone'),
+      message: expect.stringContaining('only for Next.js projects that use the Pages Router alone'),
     });
   });
 

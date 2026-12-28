@@ -11,6 +11,7 @@
 import { AUTHKIT_PACKAGES } from '../doctor/checks/sdk.js';
 import {
   NextJsRouter,
+  NEXTJS_PAGES_OPT_IN_FLAG,
   NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE,
   getNextJsRouter,
   assertNextjsSignInRouteAvailable,
@@ -46,20 +47,39 @@ export function detectExistingAuthKit(installDir: string): DetectedAuthKitPackag
     .filter((pkg): pkg is DetectedAuthKitPackage => !!pkg.version);
 }
 
+export interface InstallPreflightResult {
+  /**
+   * The project takes the client-side authkit-react setup for a
+   * Pages-Router-only Next.js app. Credential provisioning must then keep
+   * server credentials out of the project's env file.
+   */
+  nextjsPages: boolean;
+}
+
 /** Reject known unsupported routers before credential provisioning can write files. */
 export async function assertInstallPreflight(
   opts: Pick<InstallerOptions, 'installDir' | 'router'> & { force?: boolean },
-): Promise<void> {
+): Promise<InstallPreflightResult> {
   const isNextjs = !!getPackageVersion('next', readPackageJson(opts.installDir) ?? {});
+  let nextjsPages = false;
+  if (opts.router === 'pages' && !isNextjs) {
+    // Without next, a pages/ directory belongs to some other framework.
+    throw new InstallDeclinedError(
+      `${NEXTJS_PAGES_OPT_IN_FLAG} is only for Next.js projects, and this project has no next dependency. Omit --router pages.`,
+      'unsupported_nextjs_router',
+    );
+  }
   if (isNextjs || opts.router !== undefined) {
     const router = await getNextJsRouter(opts);
     if (router === NextJsRouter.PAGES_ROUTER) {
       await confirmNextjsPagesSetup(opts);
+      nextjsPages = true;
     } else {
       await assertNextjsSignInRouteAvailable(opts.installDir);
     }
   }
   await assertNoExistingAuthKit(opts);
+  return { nextjsPages };
 }
 
 /**
@@ -83,8 +103,11 @@ export async function confirmNextjsPagesSetup(opts: Pick<InstallerOptions, 'rout
   if (opts.router === 'app') decline();
 
   // `--json` on a real TTY leaves interaction mode human, so check both: a
-  // prompt would write plain text into the JSON stream.
-  if (!isPromptAllowed() || isJsonMode()) decline();
+  // prompt would write plain text into the JSON stream. Interaction mode
+  // looks at stdout and stderr only, so without a terminal on stdin (piped or
+  // </dev/null) nobody can answer: decline with the hints rather than fail on
+  // a generic prompt error.
+  if (!isPromptAllowed() || isJsonMode() || !process.stdin.isTTY) decline();
 
   const proceed = await ui.confirm({
     message:

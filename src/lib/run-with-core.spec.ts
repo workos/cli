@@ -115,6 +115,25 @@ describe('detectSingleIntegration — Next.js router layout', () => {
     },
   );
 
+  it.each(['pages/index.tsx', 'src/pages/about.jsx', 'pages/blog/[slug].mdx'])(
+    'routes a Pages-Router-only project without _app (%s) to nextjs-pages',
+    async (route) => {
+      await file(route);
+      expect(await detect()).toEqual({ nextjs: false, nextjsPages: true, react: false });
+    },
+  );
+
+  it('does not count API routes alone as a Pages Router app', async () => {
+    await file('pages/api/hello.ts');
+    expect(await detect()).toEqual({ nextjs: true, nextjsPages: false, react: false });
+  });
+
+  it('ignores an App Router layout nested outside the project root', async () => {
+    await file('pages/index.tsx');
+    await file('examples/demo/app/layout.tsx');
+    expect(await detect()).toEqual({ nextjs: false, nextjsPages: true, react: false });
+  });
+
   it('routes an App-Router-only project to nextjs, not nextjs-pages', async () => {
     await file('app/layout.tsx');
     expect(await detect()).toEqual({ nextjs: true, nextjsPages: false, react: false });

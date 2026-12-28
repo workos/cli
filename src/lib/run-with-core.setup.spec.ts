@@ -163,6 +163,48 @@ describe('Next.js Pages Router (nextjs-pages) environment preparation', () => {
     });
     expect(await envLines()).toContain('NEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:4000/');
   });
+
+  describe('credential recovery during URL setup', () => {
+    const publicEnv =
+      'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n';
+
+    const recoverWith = async (pair: { apiKey: string; clientId: string }) => {
+      vi.mocked(configureAuthkitApplication).mockReset();
+      vi.mocked(configureAuthkitApplication).mockImplementation(async (setup, _clientId, _apiKey, opts) => {
+        await opts?.adoptCredentials?.(pair);
+        return { ...setup, verified: true, callbackRegistered: true };
+      });
+      const credentials = { apiKey: 'sk_test_fake_old', clientId: 'client_test' };
+      await configureOtherApplicationUrls(
+        {
+          options: { ...options, router: undefined },
+          integration: 'nextjs-pages',
+          credentials,
+          emitter: createInstallerEventEmitter(),
+        },
+        credentials.clientId,
+        credentials.apiKey,
+      );
+      return credentials;
+    };
+
+    it('adopts a recovered same-client key in memory without writing it to the app', async () => {
+      await writeFile(join(directory, '.env.local'), publicEnv);
+      const credentials = await recoverWith({ apiKey: 'sk_test_fake_new', clientId: 'client_test' });
+      expect(credentials).toEqual({ apiKey: 'sk_test_fake_new', clientId: 'client_test' });
+      expect(await readFile(join(directory, '.env.local'), 'utf8')).toBe(publicEnv);
+    });
+
+    it('updates only the browser client ID when recovery switches clients', async () => {
+      await writeFile(join(directory, '.env.local'), `# mine\nDATABASE_URL=postgres://localhost/app\n${publicEnv}`);
+      await recoverWith({ apiKey: 'sk_test_fake_new', clientId: 'client_other' });
+      const env = await readFile(join(directory, '.env.local'), 'utf8');
+      expect(env).toBe(
+        '# mine\nDATABASE_URL=postgres://localhost/app\nNEXT_PUBLIC_WORKOS_CLIENT_ID=client_other\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n',
+      );
+      expect(env).not.toContain('WORKOS_API_KEY');
+    });
+  });
 });
 
 describe('dashboard checklist reporting', () => {

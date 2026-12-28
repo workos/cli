@@ -177,8 +177,17 @@ describe('resolveInstallCredentials', () => {
 
     await resolveInstallCredentials(undefined, '/test/dir', undefined, mockAuthenticate);
 
-    expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: '/test/dir' });
+    expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: '/test/dir', writeProjectEnv: true });
     expect(mockAuthenticate).not.toHaveBeenCalled();
+  });
+
+  it('keeps provisioned server credentials out of the project for a browser-only setup', async () => {
+    mockGetActiveEnvironment.mockReturnValue(null);
+    mockTryProvisionUnclaimedEnv.mockResolvedValue(true);
+
+    await resolveInstallCredentials(undefined, '/test/dir', undefined, mockAuthenticate, { browserEnvOnly: true });
+
+    expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: '/test/dir', writeProjectEnv: false });
   });
 
   it('falls back to auth when provisioning fails', async () => {
@@ -206,7 +215,7 @@ describe('resolveInstallCredentials', () => {
 
     await resolveInstallCredentials(undefined, undefined, undefined, mockAuthenticate);
 
-    expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: process.cwd() });
+    expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: process.cwd(), writeProjectEnv: true });
   });
 
   // Provisioning writes credentials into the project's env file. If a key is
@@ -259,7 +268,7 @@ describe('resolveInstallCredentials', () => {
 
       await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
 
-      expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: projectDir });
+      expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: projectDir, writeProjectEnv: true });
       expect(mockAuthenticate).not.toHaveBeenCalled();
     });
 
@@ -268,7 +277,7 @@ describe('resolveInstallCredentials', () => {
 
       await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
 
-      expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: projectDir });
+      expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: projectDir, writeProjectEnv: true });
     });
 
     // The read side must cover every file the CLI itself treats as a credential
@@ -324,7 +333,7 @@ describe('resolveInstallCredentials', () => {
 
       await resolveInstallCredentials(undefined, projectDir, undefined, mockAuthenticate);
 
-      expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: projectDir });
+      expect(mockTryProvisionUnclaimedEnv).toHaveBeenCalledWith({ installDir: projectDir, writeProjectEnv: true });
       expect(mockAuthenticate).not.toHaveBeenCalled();
     });
 

@@ -22,6 +22,13 @@ export interface UnclaimedEnvProvisionOptions {
   redirectUriKey?: string;
   /** Redirect URI value */
   redirectUri?: string;
+  /**
+   * Write the credentials to the project's env file (default). False keeps
+   * them in CLI storage only, for browser-only SDKs whose app must never hold
+   * an API key, claim token or cookie password; the installer then reads them
+   * from the active environment.
+   */
+  writeProjectEnv?: boolean;
 }
 
 /**
@@ -67,7 +74,8 @@ export async function tryProvisionUnclaimedEnv(options: UnclaimedEnvProvisionOpt
       envVars[key] = options.redirectUri;
     }
 
-    writeCredentialsEnv(options.installDir, envVars);
+    const writeProjectEnv = options.writeProjectEnv ?? true;
+    if (writeProjectEnv) writeCredentialsEnv(options.installDir, envVars);
 
     // Save to config store (after .env.local succeeds). A fresh key so a repeated
     // provision never clobbers an earlier env's claim token (unrecoverable — it
@@ -99,7 +107,9 @@ export async function tryProvisionUnclaimedEnv(options: UnclaimedEnvProvisionOpt
 
     logInfo('[unclaimed-env-provision] Unclaimed environment provisioned and saved');
     renderStderrNotice(
-      `${chalk.green('✓')} ${chalk.bold('Environment provisioned')} ${chalk.dim('— credentials saved to your project')}`,
+      `${chalk.green('✓')} ${chalk.bold('Environment provisioned')} ${chalk.dim(
+        writeProjectEnv ? '— credentials saved to your project' : '— credentials saved to the WorkOS CLI',
+      )}`,
       `${chalk.dim('Run')} ${chalk.bold.cyan(formatWorkOSCommand('profile claim'))} ${chalk.dim('to link it to your account.')}`,
     );
 

@@ -3233,13 +3233,15 @@ async function runCli(): Promise<void> {
         await applyInsecureStorage(argv.insecureStorage);
         // Preflight must precede credential provisioning and project writes.
         const preflight = await import('./lib/preflight-authkit.js');
-        await preflight.assertInstallPreflight({
+        const { nextjsPages } = await preflight.assertInstallPreflight({
           installDir: argv.installDir ?? process.cwd(),
           force: argv.force,
           router: argv.router,
         });
         warnDeprecatedInstallerGitFlags(argv);
-        await resolveInstallCredentials(argv.apiKey, argv.installDir, argv.skipAuth, ensureAuthenticated);
+        await resolveInstallCredentials(argv.apiKey, argv.installDir, argv.skipAuth, ensureAuthenticated, {
+          browserEnvOnly: nextjsPages,
+        });
         const { handleInstall } = await import('./commands/install.js');
         await handleInstall(argv);
       },
@@ -3487,8 +3489,13 @@ async function runCli(): Promise<void> {
         // After the confirm above (two prompts back to back is worse UX), but
         // still before credential resolution touches the project.
         const preflight = await import('./lib/preflight-authkit.js');
-        await preflight.assertInstallPreflight({ installDir: process.cwd(), force: argv.force });
-        await resolveInstallCredentials(undefined, undefined, false, ensureAuthenticated);
+        const { nextjsPages } = await preflight.assertInstallPreflight({
+          installDir: process.cwd(),
+          force: argv.force,
+        });
+        await resolveInstallCredentials(undefined, undefined, false, ensureAuthenticated, {
+          browserEnvOnly: nextjsPages,
+        });
 
         const { handleInstall } = await import('./commands/install.js');
         await handleInstall(argv);

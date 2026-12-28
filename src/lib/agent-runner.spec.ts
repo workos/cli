@@ -370,4 +370,25 @@ describe('Next.js Pages Router (nextjs-pages)', () => {
     await runAgentInstaller(nextjsPagesConfig, { ...options, installDir, clientId: 'client_test' });
     expect(writeEnvLocal).not.toHaveBeenCalled();
   });
+
+  it('blocks success, and so URL setup, when the provider is still missing after retries', async () => {
+    vi.mocked(validateInstallation).mockResolvedValue({
+      passed: false,
+      framework: 'nextjs-pages',
+      durationMs: 0,
+      issues: [
+        {
+          type: 'file',
+          severity: 'error',
+          message: 'AuthKitProvider not found in pages/_app',
+          hint: 'Wrap the app in AuthKitProvider',
+        },
+      ],
+    });
+    await expect(runAgentInstaller(nextjsPagesConfig, { ...options, installDir, noValidate: false })).rejects.toThrow(
+      'Installation validation failed',
+    );
+    const retry = vi.mocked(runAgent).mock.calls[0][5];
+    expect(await retry!.validateAndFormat(installDir)).toContain('Wrap the app in AuthKitProvider');
+  });
 });

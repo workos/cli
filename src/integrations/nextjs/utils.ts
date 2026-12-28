@@ -53,11 +53,20 @@ export function assertSupportedNextJsRouter(router: NextJsRouter): void {
 
 export type NextJsRouterLayout = 'app' | 'pages' | 'mixed' | 'none';
 
-/** Which router trees a project has: an App Router root layout, a Pages Router _app, both or neither. */
+/**
+ * Which router trees this project has, at its own root (pages/ or src/pages/,
+ * app/ or src/app/): an App Router layout, Pages Router routes, both or
+ * neither. A custom _app is optional, so any page counts; API routes alone
+ * do not make a Pages Router app. Nested projects (examples/, packages/) are
+ * not this project's routers.
+ */
 export async function detectNextJsRouterLayout(installDir: string): Promise<NextJsRouterLayout> {
   const [pagesMatches, appMatches] = await Promise.all([
-    fg('**/pages/_app.@(ts|tsx|js|jsx)', { dot: true, cwd: installDir, ignore: IGNORE_PATTERNS }),
-    fg('**/app/**/layout.@(ts|tsx|js|jsx)', { dot: true, cwd: installDir, ignore: IGNORE_PATTERNS }),
+    fg('{pages,src/pages}/**/*.@(ts|tsx|js|jsx|mdx)', {
+      cwd: installDir,
+      ignore: [...IGNORE_PATTERNS, '{pages,src/pages}/api/**'],
+    }),
+    fg('{app,src/app}/**/layout.@(ts|tsx|js|jsx)', { cwd: installDir, ignore: IGNORE_PATTERNS }),
   ]);
   const hasPagesDir = pagesMatches.length > 0;
   const hasAppDir = appMatches.length > 0;
@@ -84,7 +93,7 @@ export async function getNextJsRouter({
   // anything with one keeps AuthKit for Next.js.
   if (router === 'pages' && layout !== 'pages') {
     const message =
-      `${NEXTJS_PAGES_OPT_IN_FLAG} is only for projects that use the Pages Router alone (pages/_app, no app/ layout). ` +
+      `${NEXTJS_PAGES_OPT_IN_FLAG} is only for Next.js projects that use the Pages Router alone (routes in pages/ or src/pages/, no app/ layout). ` +
       'Omit --router pages to set up AuthKit for Next.js.';
     if (!isJsonMode()) ui.log.warn(message);
     throw new InstallDeclinedError(message, 'unsupported_nextjs_router');

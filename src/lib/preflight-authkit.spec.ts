@@ -31,15 +31,23 @@ function writePackageJson(dir: string, deps: Record<string, string>, devDeps?: R
 describe('preflight-authkit', () => {
   let testDir: string;
   let errorSpy: ReturnType<typeof vi.spyOn>;
+  const stdinIsTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+  const setStdinTTY = (value: boolean | undefined) =>
+    Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true });
 
   beforeEach(() => {
     testDir = mkdtempSync(join(tmpdir(), 'preflight-authkit-test-'));
-    vi.clearAllMocks();
+    // reset, not clear: a decline must not leave a queued prompt answer for the next test.
+    vi.resetAllMocks();
     resetInteractionModeForTests();
+    // The interactive branches prompt, which needs a terminal on stdin.
+    setStdinTTY(true);
     errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
   afterEach(() => {
+    if (stdinIsTTY) Object.defineProperty(process.stdin, 'isTTY', stdinIsTTY);
+    else delete (process.stdin as { isTTY?: boolean }).isTTY;
     rmSync(testDir, { recursive: true, force: true });
     resetInteractionModeForTests();
     setOutputMode('human');
@@ -75,7 +83,7 @@ describe('preflight-authkit', () => {
       describe('human and TUI', () => {
         it('asks once, naming a client-side authkit-react integration, and continues on yes', async () => {
           mockConfirm.mockResolvedValueOnce(true);
-          await expect(assertInstallPreflight({ installDir: testDir })).resolves.toBeUndefined();
+          await expect(assertInstallPreflight({ installDir: testDir })).resolves.toEqual({ nextjsPages: true });
           expect(mockConfirm).toHaveBeenCalledTimes(1);
           expect(mockConfirm.mock.calls[0][0].message).toContain('client-side authkit-react integration');
         });
@@ -95,7 +103,16 @@ describe('preflight-authkit', () => {
         });
 
         it('skips the prompt with --router pages', async () => {
-          await expect(assertInstallPreflight({ installDir: testDir, router: 'pages' })).resolves.toBeUndefined();
+          await expect(assertInstallPreflight({ installDir: testDir, router: 'pages' })).resolves.toEqual({
+            nextjsPages: true,
+          });
+          expect(mockConfirm).not.toHaveBeenCalled();
+        });
+
+        // Interaction mode reads stdout/stderr only; `workos install </dev/null` on a terminal.
+        it('declines with the hints instead of prompting when stdin is not a terminal', async () => {
+          setStdinTTY(false);
+          await expectPagesDecline({ installDir: testDir });
           expect(mockConfirm).not.toHaveBeenCalled();
         });
 
@@ -126,7 +143,9 @@ describe('preflight-authkit', () => {
         it('continues with the --router pages opt-in, without printing', async () => {
           setInteractionMode({ mode: 'agent', source: 'env' });
           setOutputMode('json');
-          await expect(assertInstallPreflight({ installDir: testDir, router: 'pages' })).resolves.toBeUndefined();
+          await expect(assertInstallPreflight({ installDir: testDir, router: 'pages' })).resolves.toEqual({
+            nextjsPages: true,
+          });
           expect(mockConfirm).not.toHaveBeenCalled();
           for (const log of Object.values(mockUi.log)) expect(log).not.toHaveBeenCalled();
         });
@@ -139,8 +158,45 @@ describe('preflight-authkit', () => {
       writeFileSync(join(testDir, 'app/layout.tsx'), 'export default function Layout() {}');
       await expect(assertInstallPreflight({ installDir: testDir, router: 'pages' })).rejects.toMatchObject({
         code: 'unsupported_nextjs_router',
-        message: expect.stringContaining('only for projects that use the Pages Router alone'),
+        message: expect.stringContaining('only for Next.js projects that use the Pages Router alone'),
       });
+      expect(mockConfirm).not.toHaveBeenCalled();
+    });
+
+    // A custom _app is optional in the Pages Router.
+    it.each(['pages/index.tsx', 'src/pages/account.js', 'pages/blog/[slug].mdx'])(
+      'treats a project whose only route is %s as Pages-only',
+      async (route) => {
+        writePackageJson(testDir, { next: '16.0.0' });
+        mkdirSync(join(testDir, route, '..'), { recursive: true });
+        writeFileSync(join(testDir, route), 'export default function Page() {}');
+        await expect(assertInstallPreflight({ installDir: testDir, router: 'pages' })).resolves.toEqual({
+          nextjsPages: true,
+        });
+      },
+    );
+
+    it('ignores an App Router layout that belongs to a nested project', async () => {
+      writePagesProject();
+      mkdirSync(join(testDir, 'examples/foo/app'), { recursive: true });
+      writeFileSync(join(testDir, 'examples/foo/app/layout.tsx'), 'export default function Layout() {}');
+      await expect(assertInstallPreflight({ installDir: testDir, router: 'pages' })).resolves.toEqual({
+        nextjsPages: true,
+      });
+    });
+
+    it('rejects --router pages without a next dependency, before anything else', async () => {
+      writePackageJson(testDir, { react: '19.0.0' });
+      mkdirSync(join(testDir, 'pages'));
+      writeFileSync(join(testDir, 'pages/_app.tsx'), 'export default function App() {}');
+      const before = readdirSync(testDir);
+      await expect(assertInstallPreflight({ installDir: testDir, router: 'pages', force: true })).rejects.toMatchObject(
+        {
+          code: 'unsupported_nextjs_router',
+          message: expect.stringContaining('no next dependency'),
+        },
+      );
+      expect(readdirSync(testDir)).toEqual(before);
       expect(mockConfirm).not.toHaveBeenCalled();
     });
 
@@ -173,7 +229,7 @@ describe('preflight-authkit', () => {
       writePackageJson(testDir, { next: '16.0.0' });
       mkdirSync(join(testDir, 'pages/api'), { recursive: true });
       writeFileSync(join(testDir, 'pages/api/health.ts'), 'export default function handler() {}');
-      await expect(assertInstallPreflight({ installDir: testDir })).resolves.toBeUndefined();
+      await expect(assertInstallPreflight({ installDir: testDir })).resolves.toEqual({ nextjsPages: false });
       expect(mockUi.log.warn).not.toHaveBeenCalled();
     });
 
@@ -193,7 +249,7 @@ describe('preflight-authkit', () => {
     it('does not mistake a non-Next.js pages directory for a Pages Router project', async () => {
       writePackageJson(testDir, { react: '19.0.0' });
       mkdirSync(join(testDir, 'pages'));
-      await expect(assertInstallPreflight({ installDir: testDir })).resolves.toBeUndefined();
+      await expect(assertInstallPreflight({ installDir: testDir })).resolves.toEqual({ nextjsPages: false });
     });
 
     it('allows mixed-router projects', async () => {
@@ -202,7 +258,7 @@ describe('preflight-authkit', () => {
       mkdirSync(join(testDir, 'app'));
       writeFileSync(join(testDir, 'pages/_app.tsx'), 'export default function App() {}');
       writeFileSync(join(testDir, 'app/layout.tsx'), 'export default function Layout() {}');
-      await expect(assertInstallPreflight({ installDir: testDir })).resolves.toBeUndefined();
+      await expect(assertInstallPreflight({ installDir: testDir })).resolves.toEqual({ nextjsPages: false });
     });
   });
 

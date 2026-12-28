@@ -57,7 +57,7 @@ import {
   assertNextjsSignInRouteAvailable,
 } from '../integrations/nextjs/utils.js';
 import { detectPort, getClientEnvPrefix, getSignInPath, resolveRedirectUri } from './port-detection.js';
-import { writeEnvLocal, replaceRecoveredEnvCredentials } from './env-writer.js';
+import { writeEnvLocal, replaceRecoveredBrowserClientId, replaceRecoveredEnvCredentials } from './env-writer.js';
 import type { ConfigurationCredentials } from './configuration-recovery.js';
 import { getRegistry } from './registry.js';
 import { observeHostFailure } from './host-probe.js';
@@ -265,13 +265,22 @@ async function credentialAdopter(
   clientId: string,
   apiKey?: string,
 ): Promise<((pair: ConfigurationCredentials) => Promise<void>) | undefined> {
-  if (
-    !apiKey ||
-    !context.credentials ||
-    !context.integration ||
-    (await getRegistry()).get(context.integration)?.config.metadata.language !== 'javascript'
-  )
-    return undefined;
+  const config = context.integration ? (await getRegistry()).get(context.integration)?.config : undefined;
+  if (!apiKey || !context.credentials || !config || config.metadata.language !== 'javascript') return undefined;
+  const browserPrefix = config.environment.browserEnvOnly ? getClientEnvPrefix(context.options.installDir) : undefined;
+  if (browserPrefix) {
+    // The app holds only the browser client ID; the recovered key stays in memory.
+    return async (pair) => {
+      await replaceRecoveredBrowserClientId(
+        context.options.installDir,
+        `${browserPrefix}WORKOS_CLIENT_ID`,
+        clientId,
+        pair.clientId,
+      );
+      Object.assign(context.credentials!, pair);
+      Object.assign(context.options, pair);
+    };
+  }
   return async (pair) => {
     await replaceRecoveredEnvCredentials(context.options.installDir, { apiKey, clientId }, pair);
     Object.assign(context.credentials!, pair);
