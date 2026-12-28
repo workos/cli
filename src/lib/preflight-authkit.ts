@@ -1,5 +1,5 @@
 /**
- * Install preflight: reject unsupported Next.js routers and protect existing AuthKit installs.
+ * Install preflight: gate unsupported Next.js routers and protect existing AuthKit installs.
  *
  * `workos install` provisions a fresh WorkOS environment and writes its
  * credentials into the project's env file before the installer state machine
@@ -10,10 +10,13 @@
 
 import { AUTHKIT_PACKAGES } from '../doctor/checks/sdk.js';
 import {
-  assertSupportedNextJsRouter,
+  NextJsRouter,
+  NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE,
   getNextJsRouter,
   assertNextjsSignInRouteAvailable,
+  nextjsPagesRouterRecovery,
 } from '../integrations/nextjs/utils.js';
+import { InstallDeclinedError } from './installer-errors.js';
 import type { InstallerOptions } from '../utils/types.js';
 import { formatWorkOSCommand } from '../utils/command-invocation.js';
 import { ExitCode, exitWithCode } from '../utils/exit-codes.js';
@@ -49,10 +52,49 @@ export async function assertInstallPreflight(
 ): Promise<void> {
   const isNextjs = !!getPackageVersion('next', readPackageJson(opts.installDir) ?? {});
   if (isNextjs || opts.router !== undefined) {
-    assertSupportedNextJsRouter(await getNextJsRouter(opts));
-    await assertNextjsSignInRouteAvailable(opts.installDir);
+    const router = await getNextJsRouter(opts);
+    if (router === NextJsRouter.PAGES_ROUTER) {
+      await confirmNextjsPagesSetup(opts);
+    } else {
+      await assertNextjsSignInRouteAvailable(opts.installDir);
+    }
   }
   await assertNoExistingAuthKit(opts);
+}
+
+/**
+ * A Pages-Router-only project can't use AuthKit for Next.js, but it can use
+ * authkit-react for client-side auth. That is a different integration, so it
+ * needs consent: one prompt for a human, the explicit flag everywhere else.
+ * Without either, decline with the next steps.
+ */
+export async function confirmNextjsPagesSetup(opts: Pick<InstallerOptions, 'router'>): Promise<void> {
+  if (opts.router === 'pages') return;
+
+  const decline = () => {
+    throw new InstallDeclinedError(
+      NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE,
+      'unsupported_nextjs_router',
+      nextjsPagesRouterRecovery(),
+    );
+  };
+
+  // An explicit --router app asked for AuthKit for Next.js, which this project can't use.
+  if (opts.router === 'app') decline();
+
+  // `--json` on a real TTY leaves interaction mode human, so check both: a
+  // prompt would write plain text into the JSON stream.
+  if (!isPromptAllowed() || isJsonMode()) decline();
+
+  const proceed = await ui.confirm({
+    message:
+      'This Next.js project uses the Pages Router, which AuthKit for Next.js does not support. ' +
+      'Set up a client-side authkit-react integration instead?',
+  });
+  if (ui.isCancel(proceed)) {
+    exitWithCode(ExitCode.CANCELED, { code: 'cancelled', message: 'Install canceled.' });
+  }
+  if (!proceed) decline();
 }
 
 /**

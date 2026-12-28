@@ -52,6 +52,7 @@ import {
 import { detectChanges } from './post-install.js';
 import {
   assertSupportedNextJsRouter,
+  detectNextJsRouterLayout,
   getNextJsRouter,
   assertNextjsSignInRouteAvailable,
 } from '../integrations/nextjs/utils.js';
@@ -116,8 +117,17 @@ export async function detectSingleIntegration(
     const packageJson = await getPackageDotJson(options);
 
     switch (integration) {
+      // A Pages-Router-only app gets the client-side authkit-react setup (the
+      // preflight already obtained consent for it); anything with an App
+      // Router tree, mixed projects included, keeps AuthKit for Next.js.
+      case 'nextjs-pages':
+        return (
+          hasPackageInstalled('next', packageJson) && (await detectNextJsRouterLayout(options.installDir)) === 'pages'
+        );
       case 'nextjs':
-        return hasPackageInstalled('next', packageJson);
+        return (
+          hasPackageInstalled('next', packageJson) && (await detectNextJsRouterLayout(options.installDir)) !== 'pages'
+        );
       case 'tanstack-start':
         return hasPackageInstalled('@tanstack/react-start', packageJson);
       case 'react-router':
@@ -221,18 +231,27 @@ export async function configureInstallEnvironment(
   const clientPrefix = mod.config.environment.requiresApiKey
     ? undefined
     : getClientEnvPrefix(installerOptions.installDir);
+  const browserEnvOnly = Boolean(mod.config.environment.browserEnvOnly && clientPrefix);
   try {
-    writeEnvLocal(installerOptions.installDir, {
-      ...(credentials.apiKey ? { WORKOS_API_KEY: credentials.apiKey } : {}),
-      WORKOS_CLIENT_ID: credentials.clientId,
-      [redirectUriKey]: redirectUri,
-      ...(clientPrefix
-        ? {
-            [`${clientPrefix}WORKOS_CLIENT_ID`]: credentials.clientId,
-            [`${clientPrefix}WORKOS_REDIRECT_URI`]: redirectUri,
-          }
-        : {}),
-    });
+    writeEnvLocal(
+      installerOptions.installDir,
+      {
+        ...(browserEnvOnly
+          ? {}
+          : {
+              ...(credentials.apiKey ? { WORKOS_API_KEY: credentials.apiKey } : {}),
+              WORKOS_CLIENT_ID: credentials.clientId,
+              [redirectUriKey]: redirectUri,
+            }),
+        ...(clientPrefix
+          ? {
+              [`${clientPrefix}WORKOS_CLIENT_ID`]: credentials.clientId,
+              [`${clientPrefix}WORKOS_REDIRECT_URI`]: redirectUri,
+            }
+          : {}),
+      },
+      { cookiePassword: !browserEnvOnly },
+    );
   } catch (error) {
     step('env-vars', 'failed', error instanceof Error ? error.message : String(error));
     throw error;

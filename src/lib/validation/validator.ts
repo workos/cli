@@ -7,6 +7,7 @@ import { runBuildValidation } from './build-validator.js';
 import { detectPort, getClientEnvPrefix, getSignInPath } from '../port-detection.js';
 import { nextjsRoutePath, findNextjsSignInPage } from '../../integrations/nextjs/utils.js';
 import nextjsRules from './rules/nextjs.json' with { type: 'json' };
+import nextjsPagesRules from './rules/nextjs-pages.json' with { type: 'json' };
 import reactRouterRules from './rules/react-router.json' with { type: 'json' };
 import reactRules from './rules/react.json' with { type: 'json' };
 import tanstackStartRules from './rules/tanstack-start.json' with { type: 'json' };
@@ -14,6 +15,7 @@ import vanillaJsRules from './rules/vanilla-js.json' with { type: 'json' };
 
 const RULES_BY_FRAMEWORK: Readonly<Record<string, ValidationRules>> = {
   nextjs: nextjsRules as ValidationRules,
+  'nextjs-pages': nextjsPagesRules as ValidationRules,
   'react-router': reactRouterRules as ValidationRules,
   react: reactRules as ValidationRules,
   'tanstack-start': tanstackStartRules as ValidationRules,
@@ -266,6 +268,7 @@ export async function validateFrameworkSpecific(framework: string, projectDir: s
       await validateClientOnlyApp(framework, projectDir, issues);
       break;
     case 'vanilla-js':
+    case 'nextjs-pages':
       await validateClientOnlyApp(framework, projectDir, issues);
       break;
     case 'react-router':
@@ -324,6 +327,7 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
 
 /** The one expression each bundler's browser code must use to read the installed redirect URI. */
 const BROWSER_REDIRECT_ENV = {
+  NEXT_PUBLIC_: 'process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI',
   VITE_: 'import.meta.env.VITE_WORKOS_REDIRECT_URI',
   REACT_APP_: 'process.env.REACT_APP_WORKOS_REDIRECT_URI',
 } satisfies Record<NonNullable<ReturnType<typeof getClientEnvPrefix>>, string>;
@@ -368,7 +372,11 @@ async function readClientSource(
 ): Promise<{ sources: string[]; complete: boolean }> {
   const extension = '*.{ts,tsx,js,jsx,mjs,html,htm}';
   const files = fg.stream(
-    prefix === 'REACT_APP_' ? [`src/**/${extension}`] : [extension, `{src,app,client}/**/${extension}`],
+    prefix === 'REACT_APP_'
+      ? [`src/**/${extension}`]
+      : prefix === 'NEXT_PUBLIC_'
+        ? [`{pages,src,components,lib}/**/${extension}`]
+        : [extension, `{src,app,client}/**/${extension}`],
     {
       cwd: projectDir,
       followSymbolicLinks: false,

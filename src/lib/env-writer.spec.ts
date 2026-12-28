@@ -173,6 +173,46 @@ describe('writeEnvLocal', () => {
     expect(content).toContain('WORKOS_API_KEY=sk_test_123');
   });
 
+  describe('cookie password option', () => {
+    it('does not generate a cookie password when cookiePassword is false', () => {
+      writeEnvLocal(
+        testDir,
+        {
+          NEXT_PUBLIC_WORKOS_CLIENT_ID: 'client_test',
+          NEXT_PUBLIC_WORKOS_REDIRECT_URI: 'http://localhost:3000/',
+        },
+        { cookiePassword: false },
+      );
+
+      const content = readFileSync(join(testDir, '.env.local'), 'utf-8');
+      expect(content).toContain('NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test');
+      expect(content).toContain('NEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/');
+      expect(content).not.toContain('WORKOS_COOKIE_PASSWORD');
+    });
+
+    it('still generates a cookie password by default', () => {
+      writeEnvLocal(testDir, { WORKOS_CLIENT_ID: 'client_test' });
+
+      const content = readFileSync(join(testDir, '.env.local'), 'utf-8');
+      expect(content).toMatch(/^WORKOS_COOKIE_PASSWORD=.{32,}$/m);
+    });
+
+    it('generates a cookie password when cookiePassword is explicitly true', () => {
+      writeEnvLocal(testDir, { WORKOS_CLIENT_ID: 'client_test' }, { cookiePassword: true });
+
+      expect(readFileSync(join(testDir, '.env.local'), 'utf-8')).toMatch(/^WORKOS_COOKIE_PASSWORD=.+$/m);
+    });
+
+    it('leaves an existing cookie password in place when cookiePassword is false', () => {
+      writeFileSync(join(testDir, '.env.local'), 'WORKOS_COOKIE_PASSWORD=existing_fake_password_value_0000\n');
+      writeEnvLocal(testDir, { NEXT_PUBLIC_WORKOS_CLIENT_ID: 'client_test' }, { cookiePassword: false });
+
+      const content = readFileSync(join(testDir, '.env.local'), 'utf-8');
+      expect(content).toContain('WORKOS_COOKIE_PASSWORD=existing_fake_password_value_0000');
+      expect(content.match(/WORKOS_COOKIE_PASSWORD=/g)).toHaveLength(1);
+    });
+  });
+
   describe('line preservation', () => {
     it('rewrites values in place, preserving comments, blanks, and key order', () => {
       const envPath = join(testDir, '.env.local');

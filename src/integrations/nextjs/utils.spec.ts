@@ -21,8 +21,10 @@ vi.mock('../../utils/ui.js', () => ({
 
 const fg = (await import('fast-glob')).default;
 const ui = (await import('../../utils/ui.js')).default;
-const { getNextJsRouter, NextJsRouter } = await import('./utils.js');
+const { getNextJsRouter, NextJsRouter, detectNextJsRouterLayout, assertSupportedNextJsRouter } =
+  await import('./utils.js');
 const { setInteractionMode, resetInteractionModeForTests } = await import('../../utils/interaction-mode.js');
+const { setOutputMode } = await import('../../utils/output.js');
 
 /** Configure fast-glob to report presence of pages/ and/or app/ dirs. */
 function mockDetection({ pages, app }: { pages: boolean; app: boolean }): void {
@@ -43,6 +45,7 @@ describe('getNextJsRouter', () => {
 
   afterEach(() => {
     resetInteractionModeForTests();
+    setOutputMode('human');
   });
 
   it.each(modes)('pages-only detection returns pages router without prompting (%s mode)', async (mode) => {
@@ -104,7 +107,7 @@ describe('getNextJsRouter', () => {
     expect(ui.select).not.toHaveBeenCalled();
   });
 
-  it.each(['pages', 'unknown', '', null, false, 0])(
+  it.each(['unknown', '', null, false, 0])(
     'rejects unsupported runtime router input %j before detection',
     async (router) => {
       const input = JSON.parse(JSON.stringify({ installDir: '/proj', router }));
@@ -123,5 +126,81 @@ describe('getNextJsRouter', () => {
     mockDetection({ pages, app });
     expect(await getNextJsRouter({ installDir: '/proj', router: 'app' })).toBe(expected);
     expect(ui.select).not.toHaveBeenCalled();
+  });
+
+  it('--router pages selects the Pages Router in a Pages-only project', async () => {
+    mockDetection({ pages: true, app: false });
+    expect(await getNextJsRouter({ installDir: '/proj', router: 'pages' })).toBe(NextJsRouter.PAGES_ROUTER);
+  });
+
+  it.each([
+    { pages: true, app: true },
+    { pages: false, app: true },
+    { pages: false, app: false },
+  ])('--router pages declines unless the project is Pages-only ($pages pages, $app app)', async ({ pages, app }) => {
+    mockDetection({ pages, app });
+    await expect(getNextJsRouter({ installDir: '/proj', router: 'pages' })).rejects.toMatchObject({
+      code: 'unsupported_nextjs_router',
+      message: expect.stringContaining('only for projects that use the Pages Router alone'),
+    });
+  });
+
+  it.each([
+    { pages: true, app: false },
+    { pages: true, app: true },
+  ])('prints no human lines under --json ($pages pages, $app app)', async ({ pages, app }) => {
+    setOutputMode('json');
+    mockDetection({ pages, app });
+    await getNextJsRouter({ installDir: '/proj' });
+    expect(ui.log.detail).not.toHaveBeenCalled();
+    expect(ui.log.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('detectNextJsRouterLayout', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    { pages: true, app: false, expected: 'pages' },
+    { pages: true, app: true, expected: 'mixed' },
+    { pages: false, app: true, expected: 'app' },
+    { pages: false, app: false, expected: 'none' },
+  ])('reports $expected for $pages pages, $app app', async ({ pages, app, expected }) => {
+    mockDetection({ pages, app });
+    expect(await detectNextJsRouterLayout('/proj')).toBe(expected);
+  });
+});
+
+describe('assertSupportedNextJsRouter', () => {
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => setOutputMode('human'));
+
+  it('allows App Router', () => {
+    expect(() => assertSupportedNextJsRouter(NextJsRouter.APP_ROUTER)).not.toThrow();
+  });
+
+  it('declines Pages Router with recovery hints naming the authkit-react opt-in', () => {
+    let error: unknown;
+    try {
+      assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER);
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toMatchObject({
+      code: 'unsupported_nextjs_router',
+      recovery: {
+        hints: [
+          expect.objectContaining({ command: expect.stringMatching(/install --router pages$/) }),
+          expect.anything(),
+        ],
+      },
+    });
+    expect(ui.log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps --json output to the structured error', () => {
+    setOutputMode('json');
+    expect(() => assertSupportedNextJsRouter(NextJsRouter.PAGES_ROUTER)).toThrow();
+    expect(ui.log.warn).not.toHaveBeenCalled();
   });
 });

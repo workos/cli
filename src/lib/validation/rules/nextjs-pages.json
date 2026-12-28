@@ -1,0 +1,12 @@
+{
+  "framework": "nextjs-pages",
+  "packages": [{ "name": "@workos-inc/authkit-react", "location": "dependencies" }],
+  "envVars": [{ "name": "NEXT_PUBLIC_WORKOS_CLIENT_ID" }, { "name": "NEXT_PUBLIC_WORKOS_REDIRECT_URI" }],
+  "files": [
+    {
+      "path": "{pages,src/pages}/_app.{ts,tsx,js,jsx}",
+      "mustContainAny": ["AuthKitProvider"],
+      "severity": "error"
+    }
+  ]
+}

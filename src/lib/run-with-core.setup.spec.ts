@@ -105,6 +105,66 @@ describe('Next.js environment preparation', () => {
   });
 });
 
+describe('Next.js Pages Router (nextjs-pages) environment preparation', () => {
+  beforeEach(async () => {
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }));
+    await mkdir(join(directory, 'pages'), { recursive: true });
+    await writeFile(join(directory, 'pages/_app.tsx'), 'export default function App() { return null; }');
+  });
+
+  const envLines = async () =>
+    (await readFile(join(directory, '.env.local'), 'utf8')).split('\n').filter((line) => /^\w+=/.test(line));
+
+  it.each([
+    ['without an API key', { clientId: 'client_test' }],
+    ['even when an API key is available', { apiKey: 'sk_test_fake', clientId: 'client_test' }],
+  ])('writes only the NEXT_PUBLIC_ browser vars %s', async (_label, credentials) => {
+    await configureInstallEnvironment({
+      options: { ...options, router: undefined },
+      integration: 'nextjs-pages',
+      credentials,
+    });
+    expect(await envLines()).toEqual([
+      'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test',
+      'NEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/',
+    ]);
+    const env = await readFile(join(directory, '.env.local'), 'utf8');
+    expect(env).not.toMatch(/^WORKOS_CLIENT_ID=/m);
+    expect(env).not.toMatch(/^WORKOS_REDIRECT_URI=/m);
+    expect(env).not.toContain('WORKOS_API_KEY');
+    expect(env).not.toContain('WORKOS_COOKIE_PASSWORD');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not decline the Pages-Router-only project the nextjs integration rejects', async () => {
+    const emitter = createInstallerEventEmitter();
+    const events: string[] = [];
+    emitter.on('config:step', ({ step, status }) => events.push(`${step} ${status}`));
+    await expect(
+      configureInstallEnvironment({
+        options: { ...options, router: undefined },
+        integration: 'nextjs-pages',
+        credentials: { clientId: 'client_test' },
+        emitter,
+      }),
+    ).resolves.toBeUndefined();
+    expect(events).toEqual(['env-vars started', 'env-vars done']);
+  });
+
+  it('uses the dev script port in the redirect URI', async () => {
+    await writeFile(
+      join(directory, 'package.json'),
+      JSON.stringify({ dependencies: { next: '15.0.0' }, scripts: { dev: 'next dev -p 4000' } }),
+    );
+    await configureInstallEnvironment({
+      options: { ...options, router: undefined },
+      integration: 'nextjs-pages',
+      credentials: { clientId: 'client_test' },
+    });
+    expect(await envLines()).toContain('NEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:4000/');
+  });
+});
+
 describe('dashboard checklist reporting', () => {
   const record = () => {
     const emitter = createInstallerEventEmitter();

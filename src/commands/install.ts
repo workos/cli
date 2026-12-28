@@ -46,7 +46,7 @@ export async function handleInstall(argv: ArgumentsCamelCase<InstallerArgs>): Pr
       // The integration already printed actionable guidance; exit non-zero
       // so scripts don't proceed as if AuthKit were installed.
       if (isJsonMode()) {
-        exitWithError({ code: err.code, message: err.message });
+        exitWithError({ code: err.code, message: err.message, ...(err.recovery ? { recovery: err.recovery } : {}) });
       }
       exitWithCode(resolveErrorCode(err.code).exit);
     }

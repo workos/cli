@@ -38,7 +38,7 @@ export type InstallerArgs = {
   noTui?: boolean;
   scaffold?: boolean;
   pm?: string;
-  router?: 'app';
+  router?: 'app' | 'pages';
 };
 
 /**

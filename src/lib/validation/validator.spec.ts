@@ -1421,4 +1421,176 @@ describe('validateInstallation', () => {
       expect(mismatchIssue?.hint).not.toContain('localhost:3000');
     });
   });
+
+  describe('Next.js Pages Router (nextjs-pages)', () => {
+    const provider =
+      '<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI}>';
+    const app = (inner = provider) =>
+      `import { AuthKitProvider } from '@workos-inc/authkit-react';\nexport default function App({ Component, pageProps }) {\n  return (\n    ${inner}\n      <Component {...pageProps} />\n    </AuthKitProvider>\n  );\n}\n`;
+    const write = (path: string, content: string) => {
+      mkdirSync(join(testDir, path, '..'), { recursive: true });
+      writeFileSync(join(testDir, path), content);
+    };
+    const fixture = ({
+      dependencies = { next: '15.0.0', react: '19.0.0', '@workos-inc/authkit-react': '^0.11.0' } as Record<
+        string,
+        string
+      >,
+      devDependencies = {} as Record<string, string>,
+      env = 'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n',
+      appPath = 'pages/_app.tsx',
+      appSource = app(),
+    } = {}) => {
+      write('package.json', JSON.stringify({ dependencies, devDependencies }));
+      write('.env.local', env);
+      write(appPath, appSource);
+    };
+    const errors = (issues: { severity: string }[]) => issues.filter((issue) => issue.severity === 'error');
+    const validate = () => validateInstallation('nextjs-pages', testDir, { runBuild: false });
+
+    it.each(['pages/_app.tsx', 'src/pages/_app.tsx', 'pages/_app.jsx'])(
+      'passes a complete authkit-react setup in %s',
+      async (appPath) => {
+        fixture({ appPath });
+        const result = await validate();
+        expect(errors(result.issues)).toEqual([]);
+        expect(result.passed).toBe(true);
+      },
+    );
+
+    it('does not ask for a client-side /login route', async () => {
+      fixture();
+      const result = await validate();
+      expect(result.issues.some((issue) => issue.message.includes('/login'))).toBe(false);
+    });
+
+    it('fails when @workos-inc/authkit-react is not installed', async () => {
+      fixture({ dependencies: { next: '15.0.0', react: '19.0.0' } });
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: 'Missing package: @workos-inc/authkit-react' }),
+      );
+    });
+
+    it('fails when @workos-inc/authkit-react is only a devDependency', async () => {
+      fixture({
+        dependencies: { next: '15.0.0', react: '19.0.0' },
+        devDependencies: { '@workos-inc/authkit-react': '^0.11.0' },
+      });
+      const result = await validate();
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: 'Missing package: @workos-inc/authkit-react' }),
+      );
+    });
+
+    it.each([
+      ['NEXT_PUBLIC_WORKOS_CLIENT_ID', 'NEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n'],
+      ['NEXT_PUBLIC_WORKOS_REDIRECT_URI', 'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test\n'],
+    ])('fails when %s is missing from .env.local', async (missing, env) => {
+      fixture({ env });
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: `Missing environment variable: ${missing}` }),
+      );
+    });
+
+    it('does not accept unprefixed server vars in place of the NEXT_PUBLIC_ vars', async () => {
+      fixture({ env: 'WORKOS_CLIENT_ID=client_test\nWORKOS_REDIRECT_URI=http://localhost:3000/\n' });
+      const result = await validate();
+      expect(errors(result.issues).map((issue) => (issue as { message: string }).message)).toEqual([
+        'Missing environment variable: NEXT_PUBLIC_WORKOS_CLIENT_ID',
+        'Missing environment variable: NEXT_PUBLIC_WORKOS_REDIRECT_URI',
+      ]);
+    });
+
+    it('fails when there is no custom App file', async () => {
+      fixture();
+      rmSync(join(testDir, 'pages'), { recursive: true, force: true });
+      write('pages/index.tsx', `export const redirectUri = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;`);
+      const result = await validate();
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: 'Missing file: {pages,src/pages}/_app.{ts,tsx,js,jsx}' }),
+      );
+    });
+
+    // The provider in _app is the integration itself, so its absence is an error.
+    it('fails when _app does not render AuthKitProvider', async () => {
+      fixture({
+        appSource:
+          'const redirectUri = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;\nexport default function App({ Component, pageProps }) { return <Component {...pageProps} />; }\n',
+      });
+      const result = await validate();
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          type: 'pattern',
+          severity: 'error',
+          message: 'File pages/_app.tsx missing one of: AuthKitProvider',
+        }),
+      );
+      expect(result.passed).toBe(false);
+    });
+
+    it('fails when the client omits redirectUri', async () => {
+      fixture({ appSource: app('<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID}>') });
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: 'The AuthKit client does not set redirectUri' }),
+      );
+    });
+
+    it.each(['process.env.WORKOS_REDIRECT_URI', 'import.meta.env.VITE_WORKOS_REDIRECT_URI'])(
+      'fails when the client reads %s instead of the NEXT_PUBLIC_ redirect var',
+      async (read) => {
+        fixture({
+          appSource: app(`<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={${read}}>`),
+        });
+        const result = await validate();
+        expect(result.passed).toBe(false);
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({
+            severity: 'error',
+            message: `The client reads ${read}, but the installer exposes process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI`,
+          }),
+        );
+      },
+    );
+
+    it('accepts the redirect URI read from a shared client module', async () => {
+      fixture({
+        appSource: app(
+          '<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={authConfig.redirectUri}>',
+        ),
+      });
+      write(
+        'lib/auth-config.ts',
+        'export const authConfig = { redirectUri: process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI };',
+      );
+      const result = await validate();
+      expect(errors(result.issues)).toEqual([]);
+    });
+
+    it.each(['pages/api/auth.ts', 'src/pages/api/callback.ts'])(
+      'does not scan %s as client source',
+      async (apiPath) => {
+        fixture({ appSource: app('<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID}>') });
+        write(apiPath, 'export const config = { redirectUri: process.env.WORKOS_REDIRECT_URI };');
+        const result = await validate();
+        // The API route neither satisfies the redirectUri check nor triggers a wrong-env-read error.
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({ severity: 'error', message: 'The AuthKit client does not set redirectUri' }),
+        );
+        expect(result.issues.some((issue) => issue.message.startsWith('The client reads'))).toBe(false);
+      },
+    );
+
+    it('does not flag a wrong redirect env read inside pages/api', async () => {
+      fixture();
+      write('pages/api/session.ts', 'const uri = process.env.WORKOS_REDIRECT_URI;');
+      const result = await validate();
+      expect(errors(result.issues)).toEqual([]);
+    });
+  });
 });

@@ -7,6 +7,7 @@ const EXPECTED_INTEGRATIONS = [
   'go',
   'kotlin',
   'nextjs',
+  'nextjs-pages',
   'node',
   'php',
   'php-laravel',

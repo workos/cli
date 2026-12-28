@@ -4,6 +4,9 @@ import { getVersionBucket } from '../../utils/semver.js';
 import type { InstallerOptions } from '../../utils/types.js';
 import { IGNORE_PATTERNS } from '../../lib/constants.js';
 import { InstallDeclinedError } from '../../lib/installer-errors.js';
+import { formatWorkOSCommand } from '../../utils/command-invocation.js';
+import { isJsonMode } from '../../utils/output.js';
+import type { RecoveryHints } from '../../utils/recovery-hints.js';
 
 export function getNextJsVersionBucket(version: string | undefined): string {
   return getVersionBucket(version, 11);
@@ -14,14 +17,54 @@ export enum NextJsRouter {
   PAGES_ROUTER = 'pages-router',
 }
 
+/** The flag that opts a Pages-Router-only project into the client-side authkit-react setup. */
+export const NEXTJS_PAGES_OPT_IN_FLAG = '--router pages';
+
+export const NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE =
+  'AuthKit for Next.js supports App Router only. This installer cannot configure Pages Router. ' +
+  'Use an App Router project or follow the manual setup guide: https://workos.com/docs/authkit/nextjs';
+
+/** Next steps for a Pages-Router-only project that did not take the authkit-react setup. */
+export function nextjsPagesRouterRecovery(): RecoveryHints {
+  return {
+    hints: [
+      {
+        description:
+          'Set up client-side auth with @workos-inc/authkit-react instead. Re-run the installer with the opt-in flag.',
+        command: formatWorkOSCommand(`install ${NEXTJS_PAGES_OPT_IN_FLAG}`),
+      },
+      {
+        description:
+          'Or add an App Router root layout (app/layout.tsx) and re-run the installer to set up AuthKit for Next.js.',
+        docsUrl: 'https://workos.com/docs/authkit/nextjs',
+      },
+    ],
+  };
+}
+
 /** The SDK uses App Router request/cookie APIs; Pages Router handlers are not compatible. */
 export function assertSupportedNextJsRouter(router: NextJsRouter): void {
   if (router !== NextJsRouter.PAGES_ROUTER) return;
-  const message =
-    'AuthKit for Next.js supports App Router only. This installer cannot configure Pages Router. ' +
-    'Use an App Router project or follow the manual setup guide: https://workos.com/docs/authkit/nextjs';
-  ui.log.warn(message);
-  throw new InstallDeclinedError(message, 'unsupported_nextjs_router');
+  const message = NEXTJS_PAGES_ROUTER_UNSUPPORTED_MESSAGE;
+  // --json streams carry only the structured error.
+  if (!isJsonMode()) ui.log.warn(message);
+  throw new InstallDeclinedError(message, 'unsupported_nextjs_router', nextjsPagesRouterRecovery());
+}
+
+export type NextJsRouterLayout = 'app' | 'pages' | 'mixed' | 'none';
+
+/** Which router trees a project has: an App Router root layout, a Pages Router _app, both or neither. */
+export async function detectNextJsRouterLayout(installDir: string): Promise<NextJsRouterLayout> {
+  const [pagesMatches, appMatches] = await Promise.all([
+    fg('**/pages/_app.@(ts|tsx|js|jsx)', { dot: true, cwd: installDir, ignore: IGNORE_PATTERNS }),
+    fg('**/app/**/layout.@(ts|tsx|js|jsx)', { dot: true, cwd: installDir, ignore: IGNORE_PATTERNS }),
+  ]);
+  const hasPagesDir = pagesMatches.length > 0;
+  const hasAppDir = appMatches.length > 0;
+  if (hasPagesDir && hasAppDir) return 'mixed';
+  if (hasPagesDir) return 'pages';
+  if (hasAppDir) return 'app';
+  return 'none';
 }
 
 export async function getNextJsRouter({
@@ -30,41 +73,36 @@ export async function getNextJsRouter({
 }: Pick<InstallerOptions, 'installDir' | 'router'>): Promise<NextJsRouter> {
   // TypeScript and yargs constrain normal callers, but runtime input must not
   // silently turn an unsupported selection into permission to change App Router files.
-  if (router !== undefined && router !== 'app') {
-    const message =
-      'Unsupported Next.js router selection. Only App Router is supported; use --router app or omit --router.';
-    ui.log.warn(message);
+  if (router !== undefined && router !== 'app' && router !== 'pages') {
+    const message = 'Unsupported Next.js router selection. Use --router app, --router pages, or omit --router.';
+    if (!isJsonMode()) ui.log.warn(message);
     throw new InstallDeclinedError(message, 'unsupported_nextjs_router');
   }
-  const pagesMatches = await fg('**/pages/_app.@(ts|tsx|js|jsx)', {
-    dot: true,
-    cwd: installDir,
-    ignore: IGNORE_PATTERNS,
-  });
+  const layout = await detectNextJsRouterLayout(installDir);
 
-  const hasPagesDir = pagesMatches.length > 0;
+  // The authkit-react setup is only for projects without an App Router tree;
+  // anything with one keeps AuthKit for Next.js.
+  if (router === 'pages' && layout !== 'pages') {
+    const message =
+      `${NEXTJS_PAGES_OPT_IN_FLAG} is only for projects that use the Pages Router alone (pages/_app, no app/ layout). ` +
+      'Omit --router pages to set up AuthKit for Next.js.';
+    if (!isJsonMode()) ui.log.warn(message);
+    throw new InstallDeclinedError(message, 'unsupported_nextjs_router');
+  }
 
-  const appMatches = await fg('**/app/**/layout.@(ts|tsx|js|jsx)', {
-    dot: true,
-    cwd: installDir,
-    ignore: IGNORE_PATTERNS,
-  });
-
-  const hasAppDir = appMatches.length > 0;
-
-  if (hasPagesDir && !hasAppDir) {
-    ui.log.detail(`Detected ${getNextJsRouterName(NextJsRouter.PAGES_ROUTER)}`);
+  if (layout === 'pages') {
+    if (!isJsonMode()) ui.log.detail(`Detected ${getNextJsRouterName(NextJsRouter.PAGES_ROUTER)}`);
     return NextJsRouter.PAGES_ROUTER;
   }
 
-  if (hasAppDir && !hasPagesDir) {
-    ui.log.detail(`Detected ${getNextJsRouterName(NextJsRouter.APP_ROUTER)}`);
+  if (layout === 'app') {
+    if (!isJsonMode()) ui.log.detail(`Detected ${getNextJsRouterName(NextJsRouter.APP_ROUTER)}`);
     return NextJsRouter.APP_ROUTER;
   }
 
-  // Only App Router is supported. Do not offer a Pages Router choice that the
+  // Mixed projects use App Router. Do not offer a Pages Router choice that the
   // installer will subsequently reject. Mixed projects keep their pages tree.
-  if (hasPagesDir && hasAppDir) {
+  if (layout === 'mixed' && !isJsonMode()) {
     ui.log.warn('Only App Router is supported. Using App Router; Pages Router routes will not be configured.');
   }
   return NextJsRouter.APP_ROUTER;
