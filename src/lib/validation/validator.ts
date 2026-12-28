@@ -271,7 +271,7 @@ export async function validateFrameworkSpecific(framework: string, projectDir: s
       await validateClientOnlyApp(framework, projectDir, issues);
       break;
     case 'nextjs-pages':
-      await validateNextjsPagesRootPage(projectDir, issues);
+      await validateNextjsPagesRedirectPage(projectDir, issues);
       await validateClientOnlyApp(framework, projectDir, issues);
       break;
     case 'react-router':
@@ -287,16 +287,32 @@ export async function validateFrameworkSpecific(framework: string, projectDir: s
   return issues;
 }
 
-/** The registered redirect URI is the app root, so without a root page sign-in lands on a 404. */
-async function validateNextjsPagesRootPage(projectDir: string, issues: ValidationIssue[]) {
-  const rootPages = await fg('{pages,src/pages}/index.{ts,tsx,js,jsx,mdx}', { cwd: projectDir });
-  if (rootPages.length === 0)
+/**
+ * authkit-react finishes sign-in on the page at the registered redirect URI
+ * (the app root unless --redirect-uri chose another path), so that page must exist.
+ */
+async function validateNextjsPagesRedirectPage(projectDir: string, issues: ValidationIssue[]) {
+  let path = '/';
+  try {
+    const env = await readFile(join(projectDir, '.env.local'), 'utf-8');
+    const uri = env.match(/^NEXT_PUBLIC_WORKOS_REDIRECT_URI=(.+)$/m)?.[1].trim();
+    if (uri) path = new URL(uri).pathname;
+  } catch {
+    // A missing file or an invalid URL is reported by the env checks.
+  }
+  const route = path.replace(/^\/+|\/+$/g, '');
+  const candidates = route ? [route, `${route}/index`] : ['index'];
+  const patterns = candidates.map((c) => `{pages,src/pages}/${fg.escapePath(c)}.{ts,tsx,js,jsx,mdx}`);
+  const pages = await fg(patterns, { cwd: projectDir });
+  if (pages.length === 0) {
+    const file = route ? `pages/${route}.tsx` : 'pages/index.tsx';
     issues.push({
       type: 'file',
       severity: 'error',
-      message: 'Missing root page: the redirect URI is the app root, and no page serves it',
-      hint: 'Create pages/index.tsx (or src/pages/index.tsx when the app uses src/pages). AuthKit returns there after sign-in.',
+      message: `Missing page for the redirect URI path ${path}`,
+      hint: `Create ${file} (under src/pages when the app uses src/pages). AuthKit returns there after sign-in, so without it sign-in ends on a 404.`,
     });
+  }
 }
 
 /** Check callback configuration, not whether arbitrary client routes execute. */

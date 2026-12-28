@@ -1522,10 +1522,32 @@ describe('validateInstallation', () => {
       const result = await validate();
       expect(result.passed).toBe(false);
       expect(result.issues).toContainEqual(
-        expect.objectContaining({
-          severity: 'error',
-          message: 'Missing root page: the redirect URI is the app root, and no page serves it',
-        }),
+        expect.objectContaining({ severity: 'error', message: 'Missing page for the redirect URI path /' }),
+      );
+    });
+
+    const envWithRedirect = (uri: string) =>
+      `NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=${uri}\n`;
+
+    it.each(['pages/about.jsx', 'pages/about/index.tsx', 'src/pages/about.tsx'])(
+      'accepts %s for a --redirect-uri path of /about without a root page',
+      async (aboutPath) => {
+        fixture({
+          appPath: aboutPath.startsWith('src/') ? 'src/pages/_app.tsx' : 'pages/_app.tsx',
+          env: envWithRedirect('http://localhost:3000/about'),
+          indexPage: false,
+        });
+        write(aboutPath, 'export default function About() { return null; }');
+        expect(errors((await validate()).issues)).toEqual([]);
+      },
+    );
+
+    it('fails when the --redirect-uri path has no page, even with a root page', async () => {
+      fixture({ env: envWithRedirect('http://localhost:3000/missing') });
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: 'Missing page for the redirect URI path /missing' }),
       );
     });
 
