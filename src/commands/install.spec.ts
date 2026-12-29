@@ -28,7 +28,8 @@ vi.mock('../utils/debug.js', () => ({
 
 const { runInstaller } = await import('../run.js');
 const { maybeRunSetupAfter, maybeOfferSkillsUpdate } = await import('./setup.js');
-const { runPostCommandOffers, resetPostCommandStateForTests } = await import('../lib/post-command.js');
+const { runPostCommandOffers, armCanceledInstallExit, resetPostCommandStateForTests } =
+  await import('../lib/post-command.js');
 const { exitWithError, isJsonMode } = await import('../utils/output.js');
 const ui = await import('../utils/ui.js');
 const { CliExit } = await import('../utils/cli-exit.js');
@@ -94,6 +95,41 @@ describe('handleInstall', () => {
     await runPostCommandOffers('install');
 
     expect(maybeOfferSkillsUpdate).toHaveBeenCalledWith('install');
+  });
+
+  // runCli arms the exit backstop last. Only the canceled install may arm it.
+  it.each([
+    ['a canceled install arms', 'canceled', 1],
+    ['a completed install does not arm', 'completed', 0],
+  ] as const)('%s the exit backstop', async (_name, outcome, timers) => {
+    vi.useFakeTimers();
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      vi.mocked(runInstaller).mockResolvedValue(outcome);
+
+      await handleInstall({ _: ['install'], $0: 'workos' } as any);
+      armCanceledInstallExit();
+
+      expect(vi.getTimerCount()).toBe(timers);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      exit.mockRestore();
+    }
+  });
+
+  it('does not arm the exit backstop when the install fails', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(runInstaller).mockRejectedValue(new Error('install failed'));
+
+      await expect(handleInstall({ _: ['install'], $0: 'workos' } as any)).rejects.toThrow(CliExit);
+      armCanceledInstallExit();
+
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not run setup when runInstaller throws', async () => {

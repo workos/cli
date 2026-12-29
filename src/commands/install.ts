@@ -8,7 +8,7 @@ import type { ArgumentsCamelCase } from 'yargs';
 import { InstallDeclinedError } from '../lib/installer-errors.js';
 import { CliExit } from '../utils/cli-exit.js';
 import { maybeRunSetupAfter } from './setup.js';
-import { markCommandCanceled } from '../lib/post-command.js';
+import { markInstallCanceled } from '../lib/post-command.js';
 
 /**
  * Handle install command execution.
@@ -38,9 +38,9 @@ export async function handleInstall(argv: ArgumentsCamelCase<InstallerArgs>): Pr
     // A ctrl-c already printed "Installer canceled by user". Offering setup (or,
     // in runCli, a skills refresh) now would open a prompt the user has to cancel
     // a second time, so end here with the same exit code (0) a canceled install
-    // has always had.
+    // has always had. runCli then bounds how long the exit may take.
     if (outcome === 'canceled') {
-      markCommandCanceled();
+      markInstallCanceled();
       return;
     }
 
