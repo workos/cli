@@ -1766,6 +1766,188 @@ describe('validateInstallation', () => {
       else expect(issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
     });
 
+    const INCOMPLETE = 'Client source checks were incomplete; callback configuration could not be fully checked';
+
+    it.each([
+      ['a ternary with < in another prop', 'onRedirectCallback={() => (count < 1 ? go() : null)} redirectUri={target}'],
+      [
+        'a generic call in another prop',
+        'onRedirectCallback={useCallback<() => void>(() => {}, [])} redirectUri={target}',
+      ],
+      ['a cast to a generic type in the prop', 'redirectUri={target as NonNullable<string>}'],
+      [
+        'the env read cast in the prop',
+        'redirectUri={process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI as Readonly<string>}',
+      ],
+    ])('accepts a provider with %s', async (_label, props) => {
+      fixture({ appSource: withTarget('const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;', props) });
+      expect(errors((await validate()).issues)).toEqual([]);
+    });
+
+    it.each([
+      ['a line comment', '// const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;'],
+      ['a block comment', '/* const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI; */'],
+      ['a string', "const docs = 'const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;';"],
+      ['a template literal', 'const docs = `\nconst target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;\n`;'],
+    ])('fails when the env read binding appears only in %s', async (_label, decoy) => {
+      fixture({ appSource: withTarget(`${decoy}\nconst target = 'http://localhost:5173/callback';`) });
+      const result = await validate();
+      expect(result.passed).toBe(false);
+      expect(result.issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
+    });
+
+    it('fails when the env read is a string in the prop', async () => {
+      fixture({
+        appSource: app(
+          '<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={"process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI"}>',
+        ),
+      });
+      expect((await validate()).issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: PROP_ERROR }),
+      );
+    });
+
+    it.each([
+      [
+        'passes',
+        'a decoy hardcoded binding',
+        "'http://localhost:5173/callback'",
+        'process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI',
+      ],
+      [
+        'fails',
+        'a decoy env read binding',
+        'process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI',
+        "'http://localhost:5173/callback'",
+      ],
+    ])(
+      '%s when a template literal with ${...} holding %s precedes the declaration',
+      async (verb, _label, decoy, real) => {
+        fixture({
+          appSource: withTarget(
+            `const label = \`origin \${\`const target = \${${JSON.stringify(decoy)}}\`} \${'}'}\`;\nconst target = ${real};`,
+          ),
+        });
+        const issues = (await validate()).issues;
+        if (verb === 'passes') expect(errors(issues)).toEqual([]);
+        else expect(issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
+      },
+    );
+
+    it.each([
+      [
+        'parenthesized across lines',
+        'const target =\n  // registered in the dashboard\n  (\n    process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI\n  );',
+      ],
+      [
+        'with a type annotation and satisfies',
+        'const target: string | undefined =\n  process.env\n    .NEXT_PUBLIC_WORKOS_REDIRECT_URI satisfies\n    string | undefined;',
+      ],
+      ['with a non-null assertion', 'const target =\n  process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI!;'],
+    ])('accepts a const whose initializer spans several lines, %s', async (_label, declaration) => {
+      fixture({ appSource: withTarget(declaration) });
+      expect(errors((await validate()).issues)).toEqual([]);
+    });
+
+    it('accepts a const declared in the App component body', async () => {
+      fixture({
+        appSource: app(
+          '<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={target}>',
+        ).replace('return (', 'const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;\n  return ('),
+      });
+      expect(errors((await validate()).issues)).toEqual([]);
+    });
+
+    it.each([
+      [
+        'a parameter shadows the top-level const',
+        withTarget('const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;').replace(
+          '{ Component, pageProps }',
+          '{ Component, pageProps, target }',
+        ),
+      ],
+      [
+        'a later spread may replace the prop',
+        withTarget('const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;', 'redirectUri={target} {...props}'),
+      ],
+      ['the binding is destructured', withTarget('const { target } = process.env;')],
+    ])('fails when %s', async (_label, appSource) => {
+      fixture({ appSource });
+      expect((await validate()).issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: PROP_ERROR }),
+      );
+    });
+
+    it('accepts a module that exports the binding through an export list', async () => {
+      fixture({ appSource: withTarget("import { target } from '@/lib/auth';") });
+      write(
+        'lib/auth.ts',
+        'const redirect = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;\nexport { redirect as target };',
+      );
+      expect(errors((await validate()).issues)).toEqual([]);
+    });
+
+    it('fails when the module only re-exports the binding from elsewhere', async () => {
+      fixture({ appSource: withTarget("import { target } from '@/lib/auth';") });
+      write('lib/auth.ts', "export { target } from './env';");
+      write('lib/env.ts', 'export const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;');
+      expect((await validate()).issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: PROP_ERROR }),
+      );
+    });
+
+    it('fails when a later spread may replace the shared config key', async () => {
+      fixture({
+        appSource: `import { authConfig } from '../lib/auth-config';\n${app(
+          '<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={authConfig.redirectUri}>',
+        )}`,
+      });
+      write(
+        'lib/auth-config.ts',
+        'export const authConfig = { redirectUri: process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI, ...overrides };',
+      );
+      expect((await validate()).issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: PROP_ERROR }),
+      );
+    });
+
+    it.each([
+      ['a shared client module', 'lib/broken.ts', 'export const broken = {'],
+      ['the custom App', 'pages/_app.tsx', `${app()}\nexport const broken = <div>;`],
+    ])('warns that the scan is incomplete, without an error, when %s does not parse', async (_label, path, source) => {
+      fixture();
+      write(path, source);
+      const result = await validate();
+      expect(result.issues).toContainEqual(expect.objectContaining({ severity: 'warning', message: INCOMPLETE }));
+      expect(errors(result.issues)).toEqual([]);
+    });
+
+    it('parses a <T>x cast in a .ts module', async () => {
+      fixture({ appSource: withTarget("import { target } from '../lib/auth';") });
+      write('lib/auth.ts', 'export const target = <string>process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;');
+      const result = await validate();
+      expect(result.issues.some((issue) => issue.message === INCOMPLETE)).toBe(false);
+      expect(errors(result.issues)).toEqual([]);
+    });
+
+    it('fails when redirectUri appears only in a comment or a string', async () => {
+      fixture({
+        appSource: `// redirectUri={process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI}\nconst note = 'redirectUri';\n${app(
+          '<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID}>',
+        )}`,
+      });
+      expect((await validate()).issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: 'The AuthKit client does not set redirectUri' }),
+      );
+    });
+
+    it('does not flag a wrong redirect env read that appears only in a comment or a string', async () => {
+      fixture({
+        appSource: `// was process.env.WORKOS_REDIRECT_URI\nconst note = 'import.meta.env.VITE_WORKOS_REDIRECT_URI';\n${app()}`,
+      });
+      expect(errors((await validate()).issues)).toEqual([]);
+    });
+
     it.each(['pages/api/auth.ts', 'src/pages/api/callback.ts'])(
       'does not scan %s as client source',
       async (apiPath) => {

@@ -4,6 +4,14 @@ import { join, posix } from 'path';
 import fg from 'fast-glob';
 import type { ValidationResult, ValidationRules, ValidationIssue } from './types.js';
 import { runBuildValidation } from './build-validator.js';
+import {
+  type ClientAst,
+  isMarkup,
+  parseClient,
+  providerReadsEnv,
+  redirectEnvReads,
+  setsRedirectUri,
+} from './client-ast.js';
 import { detectPort, getClientEnvPrefix, getSignInPath } from '../port-detection.js';
 import { nextjsRoutePath, findNextjsSignInPage } from '../../integrations/nextjs/utils.js';
 import nextjsRules from './rules/nextjs.json' with { type: 'json' };
@@ -338,7 +346,14 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
       message: `Client-side ${signInPath} route requires browser verification`,
       hint: `Open ${signInPath} while signed out and confirm it starts AuthKit sign-in without a click. Then set the app origin plus ${signInPath} as the Initiate login URI in the WorkOS dashboard; the installer leaves that setting unchanged.`,
     });
-  const { sources, files, complete } = await readClientSource(projectDir, prefix);
+  const { files, complete: scanned } = await readClientSource(projectDir, prefix);
+  // A script that does not parse leaves the scan as inconclusive as one cut short.
+  const asts = new Map<SourceFile, ClientAst>();
+  for (const file of files) {
+    const ast = isMarkup(file.path) ? undefined : parseClient(file.path, file.content);
+    if (ast) asts.set(file, ast);
+  }
+  const complete = scanned && files.every((file) => isMarkup(file.path) || asts.has(file));
   if (!complete)
     issues.push({
       type: 'file',
@@ -346,7 +361,11 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
       message: 'Client source checks were incomplete; callback configuration could not be fully checked',
       hint: 'The check is limited to 256 source files, 256 KiB per file, and 4 MiB total. Check that the SDK uses the installed redirect URI in the browser.',
     });
-  if (complete && !sources.some((content) => content.includes('redirectUri')))
+  const passesRedirectUri = (file: SourceFile) => {
+    const ast = asts.get(file);
+    return ast ? setsRedirectUri(ast) : file.content.includes('redirectUri');
+  };
+  if (complete && !files.some(passesRedirectUri))
     issues.push({
       type: 'pattern',
       severity: 'error',
@@ -355,8 +374,16 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
     });
   if (!prefix) return;
   const expected = BROWSER_REDIRECT_ENV[prefix];
+  const providerReadsExpected = (file: SourceFile) => {
+    const ast = asts.get(file);
+    const importedAst = (specifier: string) => {
+      const module = resolveModule(file.path, specifier, files);
+      return module && asts.get(module);
+    };
+    return ast !== undefined && providerReadsEnv(ast, expected, importedAst);
+  };
   // The Pages Router setup has only the prefixed var, so a literal URI would drift from the registered one.
-  if (framework === 'nextjs-pages' && complete && !files.some((file) => providerReadsEnv(file, expected, files)))
+  if (framework === 'nextjs-pages' && complete && !files.some(providerReadsExpected))
     issues.push({
       type: 'pattern',
       severity: 'error',
@@ -364,7 +391,10 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
       hint: `Pass redirectUri={${expected}} to AuthKitProvider, directly or through a const bound to it. It holds the redirect URI the installer registered.`,
     });
   const reads = new Set(
-    sources.flatMap((content) => [...content.matchAll(REDIRECT_ENV_REFERENCE)].map(([read]) => read)),
+    files.flatMap((file) => {
+      const ast = asts.get(file);
+      return ast ? redirectEnvReads(ast) : [...file.content.matchAll(REDIRECT_ENV_REFERENCE)].map(([read]) => read);
+    }),
   );
   reads.delete(expected);
   for (const read of reads)
@@ -389,143 +419,6 @@ interface SourceFile {
   content: string;
 }
 
-/**
- * Whether the AuthKitProvider rendered in this file gets its redirectUri prop
- * from exactly envRead: `redirectUri={envRead}`, or `redirectUri={name}` /
- * `{name.key}` where name is declared in this file, or else imported from a
- * client module that exports it, with envRead as its whole initializer.
- */
-function providerReadsEnv(file: SourceFile, envRead: string, files: SourceFile[]): boolean {
-  const start = file.content.indexOf('<AuthKitProvider');
-  if (start === -1) return false;
-  // The provider's props end where its first child or closing tag begins.
-  const end = file.content.indexOf('<', start + 1);
-  const tag = file.content.slice(start, end === -1 ? undefined : end);
-  const value = tag.match(/\bredirectUri\s*=\s*\{\s*([\w$.]+)\s*\}/)?.[1];
-  if (!value) return false;
-  if (value === envRead) return true;
-
-  const [name, key, ...rest] = value.split('.');
-  if (rest.length > 0 || !IDENTIFIER.test(name)) return false;
-  const readsEnv = (initializer: string | undefined) =>
-    initializer !== undefined && (key === undefined ? initializer === envRead : objectKeyIs(initializer, key, envRead));
-
-  // A declaration in the provider's own file wins over any other source.
-  const local = declarationInitializer(file.content, name);
-  if (local !== undefined) return readsEnv(local);
-
-  const imported = importedBinding(file.content, name);
-  if (!imported) return false;
-  const module = resolveModule(file.path, imported.specifier, files);
-  return module !== undefined && readsEnv(declarationInitializer(module.content, imported.exported, true));
-}
-
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** The complete initializer of `const|let|var name = …`, comments dropped, if declared. */
-function declarationInitializer(source: string, name: string, exported = false): string | undefined {
-  const declaration = new RegExp(
-    `${exported ? '\\bexport\\s+' : '\\b'}(?:const|let|var)\\s+${escapeRegExp(name)}\\s*(?::[^=]+)?=\\s*`,
-  ).exec(source);
-  if (!declaration) return undefined;
-  return initializerAt(source, declaration.index + declaration[0].length);
-}
-
-// A line that starts with one of these continues the expression on the line before it.
-const CONTINUATION_START = /^(?:[+\-*/%?:.[(`]|\|\||&&)/;
-// So does a line that ends with one of these.
-const CONTINUATION_END = /[+\-*/%?:.=<>&|^]$/;
-
-/**
- * The expression starting at from, read to the end of its statement as JavaScript
- * reads it: up to a `;` or `,` outside brackets, or a line break that no operator
- * on either side carries across.
- */
-function initializerAt(source: string, from: number): string {
-  let text = '';
-  let depth = 0;
-  let i = from;
-  while (i < source.length) {
-    const char = source[i];
-    if (source.startsWith('//', i) || source.startsWith('/*', i)) {
-      i = afterComment(source, i);
-      text += ' ';
-      continue;
-    }
-    if (char === '"' || char === "'" || char === '`') {
-      let close = i + 1;
-      while (close < source.length && source[close] !== char) close += source[close] === '\\' ? 2 : 1;
-      text += source.slice(i, close + 1);
-      i = close + 1;
-      continue;
-    }
-    if ('([{'.includes(char)) depth++;
-    else if (')]}'.includes(char)) {
-      if (depth === 0) break;
-      depth--;
-    } else if (depth === 0 && (char === ';' || char === ',')) break;
-    else if (depth === 0 && char === '\n') {
-      const before = text.trimEnd();
-      if (before !== '' && !CONTINUATION_END.test(before) && !CONTINUATION_START.test(nextCode(source, i + 1))) break;
-    }
-    text += char;
-    i++;
-  }
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-/** The index just past the comment that starts at i. */
-function afterComment(source: string, i: number): number {
-  const end = source.startsWith('//', i) ? source.indexOf('\n', i) : source.indexOf('*/', i + 2);
-  if (end === -1) return source.length;
-  return source.startsWith('//', i) ? end : end + 2;
-}
-
-/** The first two characters of code at or after from, skipping blank space and comments. */
-function nextCode(source: string, from: number): string {
-  let i = from;
-  for (;;) {
-    while (i < source.length && /\s/.test(source[i])) i++;
-    if (!source.startsWith('//', i) && !source.startsWith('/*', i)) return source.slice(i, i + 2);
-    i = afterComment(source, i);
-  }
-}
-
-/** Whether an initializer is one object literal whose key is exactly value, with nothing appended. */
-function objectKeyIs(initializer: string, key: string, value: string): boolean {
-  const literal = initializer.replace(/\s+(?:as\s+const|satisfies\s+[\w$.]+)$/, '');
-  if (!literal.startsWith('{') || closingBrace(literal) !== literal.length - 1) return false;
-  return new RegExp(`[{,]\\s*${escapeRegExp(key)}\\s*:\\s*${escapeRegExp(value)}\\s*[,}]`).test(literal);
-}
-
-/** The index of the brace that closes the one opening text. */
-function closingBrace(text: string): number {
-  let depth = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === '{') depth++;
-    else if (text[i] === '}' && --depth === 0) return i;
-  }
-  return -1;
-}
-
-/** The module and exported name behind a named import of local, e.g. `import { a as local } from './m'`. */
-function importedBinding(source: string, local: string): { specifier: string; exported: string } | undefined {
-  for (const [, names, specifier] of source.matchAll(/\bimport\s*(?:type\s*)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g)) {
-    for (const part of names.split(',')) {
-      const [exported, alias] = part
-        .trim()
-        .replace(/^type\s+/, '')
-        .split(/\s+as\s+/);
-      if ((alias ?? exported) === local) return { specifier, exported };
-    }
-  }
-  return undefined;
-}
-
 /** A relative or `@/` import resolved against the scanned client files. */
 function resolveModule(fromPath: string, specifier: string, files: SourceFile[]): SourceFile | undefined {
   const bases = specifier.startsWith('.')
@@ -538,7 +431,7 @@ function resolveModule(fromPath: string, specifier: string, files: SourceFile[])
   return files.find((file) => candidates.has(file.path));
 }
 
-/** A redirect URI env read, e.g. import.meta.env.VITE_WORKOS_REDIRECT_URI. */
+/** A redirect URI env read in markup, e.g. import.meta.env.VITE_WORKOS_REDIRECT_URI. */
 const REDIRECT_ENV_REFERENCE = /(?:import\.meta\.env|process\.env)\.\w*WORKOS_REDIRECT_URI\b/g;
 
 const MAX_SOURCE_FILES = 256;
