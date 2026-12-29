@@ -418,6 +418,11 @@ async function withPrompt<T>(
   await prior;
   try {
     if (signal?.aborted) return CANCEL;
+    // Ink unrefs stdin when the full-screen installer unmounts, and readline
+    // never re-refs it. An unref'd stdin does not keep Bun alive, so a terminal
+    // prompt opened afterwards (the post-install setup confirm) drew and the
+    // process exited 0 under it. Re-ref so the prompt holds the process open.
+    if (!host) process.stdin.ref?.();
     return await run(host, signal);
   } finally {
     pendingPrompts--;
