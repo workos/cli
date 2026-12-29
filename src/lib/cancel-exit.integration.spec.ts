@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CANCEL_EXIT_BOUND_MS } from './cancel-exit.js';
+import { CANCEL_EXIT_BOUND_MS } from './command-cancel.js';
 
 const fixture = join(import.meta.dirname, '../test/cancel-exit.fixture.ts');
 

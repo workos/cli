@@ -1,5 +1,5 @@
 import { createActor, fromPromise } from 'xstate';
-import { armCancelExit, flushWithinCancelBound } from './cancel-exit.js';
+import { flushWithinCancelBound, markCommandCanceled } from './command-cancel.js';
 import open from 'open';
 import { installerMachine } from './installer-core.js';
 import { createInstallerEventEmitter } from './events.js';
@@ -801,9 +801,10 @@ export async function runWithCore(options: InstallerOptions): Promise<InstallerR
           } else if (snapshot.value === 'canceled') {
             installerStatus = 'cancelled';
             canceled = true;
-            // Now, alongside the cleanup below, so a cleanup that hangs can't
-            // keep the CLI open past the bound.
-            armCancelExit();
+            // Record the cancel (no offers follow it) and arm the exit
+            // backstop now, alongside the cleanup below, so a cleanup that
+            // hangs can't keep the CLI open past the bound.
+            markCommandCanceled({ exitWithinBound: true });
             resolve('canceled');
           } else {
             resolve('completed');

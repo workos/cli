@@ -3511,10 +3511,10 @@ async function runCli(): Promise<void> {
   try {
     await parser.parseAsync(rawArgs);
 
-    // Offer to refresh stale CLI-installed skills, unless the user canceled the
-    // command. Self-gating and best-effort — never affects the outcome.
-    const { runPostCommandOffers } = await import('./lib/post-command.js');
-    await runPostCommandOffers(commandName);
+    // Offer to refresh stale CLI-installed skills. Self-gating (human TTY only,
+    // once per bundled version) and best-effort — never affects the outcome.
+    const { maybeOfferSkillsUpdate } = await import('./commands/setup.js');
+    await maybeOfferSkillsUpdate(commandName);
 
     process.exitCode = 0;
     commandOutcome = {

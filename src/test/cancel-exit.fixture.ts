@@ -5,7 +5,7 @@
 import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { armCancelExit } from '../lib/cancel-exit.js';
+import { markCommandCanceled } from '../lib/command-cancel.js';
 
 // The spec creates and removes this directory, and kills a stub left running.
 const dir = process.env.CANCEL_EXIT_DIR;
@@ -34,7 +34,7 @@ while (!existsSync(pidFile)) await new Promise((resolve) => setTimeout(resolve, 
 
 // The cancel: abort the agent and arm the backstop together.
 abortController.abort();
-armCancelExit();
+markCommandCanceled({ exitWithinBound: true });
 process.stdout.write('canceled\n');
 
 // Cleanup that never settles, holding the event loop.

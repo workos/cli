@@ -2,25 +2,37 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CANCEL_EXIT_BOUND_MS,
   CANCEL_FLUSH_TIMEOUT_MS,
-  armCancelExit,
   flushWithinCancelBound,
-  resetCancelExitForTests,
-} from './cancel-exit.js';
+  isCommandCanceled,
+  markCommandCanceled,
+  resetCommandCancelForTests,
+} from './command-cancel.js';
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  resetCancelExitForTests();
+  resetCommandCancelForTests();
 });
 
-describe('armCancelExit', () => {
-  it('exits with code 0 once the bound passes, unless the loop empties first', () => {
+describe('markCommandCanceled', () => {
+  it('records the cancel without arming the exit backstop by default', () => {
+    vi.useFakeTimers();
+    expect(isCommandCanceled()).toBe(false);
+
+    markCommandCanceled();
+
+    expect(isCommandCanceled()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('with exitWithinBound, exits with code 0 once the bound passes, unless the loop empties first', () => {
     vi.useFakeTimers();
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const savedExitCode = process.exitCode;
     process.exitCode = undefined;
     try {
-      armCancelExit();
+      markCommandCanceled({ exitWithinBound: true });
+      expect(isCommandCanceled()).toBe(true);
       vi.advanceTimersByTime(CANCEL_EXIT_BOUND_MS - 1);
       expect(exit).not.toHaveBeenCalled();
       vi.advanceTimersByTime(1);
@@ -34,8 +46,8 @@ describe('armCancelExit', () => {
     vi.useFakeTimers();
     vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 
-    armCancelExit();
-    armCancelExit();
+    markCommandCanceled({ exitWithinBound: true });
+    markCommandCanceled({ exitWithinBound: true });
 
     expect(vi.getTimerCount()).toBe(1);
   });

@@ -96,7 +96,7 @@ const { analytics } = await import('../utils/analytics.js');
 
 const { runSetup, maybeRunSetupAfter, maybeOfferSkillsUpdate } = await import('./setup.js');
 const { handleInstall } = await import('./install.js');
-const { runPostCommandOffers, resetPostCommandStateForTests } = await import('../lib/post-command.js');
+const { markCommandCanceled, resetCommandCancelForTests } = await import('../lib/command-cancel.js');
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 const claudeAgent = { name: 'claude-code', displayName: 'Claude Code', globalSkillsDir: '/x', detect: () => true };
@@ -123,7 +123,7 @@ function detectNone() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetPostCommandStateForTests();
+  resetCommandCancelForTests();
   vi.mocked(isPromptAllowed).mockReturnValue(true);
   vi.mocked(isJsonMode).mockReturnValue(false);
   vi.mocked(prefs.isSetupDeclined).mockReturnValue(false);
@@ -629,7 +629,7 @@ describe('maybeOfferSkillsUpdate', () => {
 });
 
 // What runCli does for `workos install`: the handler (installer, then the
-// automatic setup offer), then the post-command offers. One ctrl-c at "Set up
+// automatic setup offer), then the skills update offer. One ctrl-c at "Set up
 // now?" used to be followed by "Update them now?" for stale skills.
 describe('one ctrl-c at the setup offer after a completed install', () => {
   const realStdinIsTTY = process.stdin.isTTY;
@@ -648,7 +648,7 @@ describe('one ctrl-c at the setup offer after a completed install', () => {
 
   async function runInstallCommand() {
     await handleInstall({ _: ['install'], $0: 'workos' } as any);
-    await runPostCommandOffers('install');
+    await maybeOfferSkillsUpdate('install');
   }
 
   it('ends the run without the skills update prompt and writes no preference', async () => {
@@ -677,5 +677,15 @@ describe('one ctrl-c at the setup offer after a completed install', () => {
 
     expect(ui.confirm).toHaveBeenCalledOnce();
     expect(ui.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'Update them now?' }));
+  });
+
+  // runWithCore records a canceled install before handleInstall returns.
+  it('makes no skills update offer after a canceled install', async () => {
+    markCommandCanceled();
+
+    await maybeOfferSkillsUpdate('install');
+
+    expect(checkSkills).not.toHaveBeenCalled();
+    expect(ui.confirm).not.toHaveBeenCalled();
   });
 });

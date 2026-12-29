@@ -8,7 +8,6 @@ import type { ArgumentsCamelCase } from 'yargs';
 import { InstallDeclinedError } from '../lib/installer-errors.js';
 import { CliExit } from '../utils/cli-exit.js';
 import { maybeRunSetupAfter } from './setup.js';
-import { markCommandCanceled } from '../lib/post-command.js';
 
 /**
  * Handle install command execution.
@@ -35,14 +34,12 @@ export async function handleInstall(argv: ArgumentsCamelCase<InstallerArgs>): Pr
   try {
     const outcome = await runInstaller(options);
 
-    // A ctrl-c already printed "Installer canceled by user". Offering setup (or,
-    // in runCli, a skills refresh) now would open a prompt the user has to cancel
-    // a second time, so end here with the same exit code (0) a canceled install
-    // has always had.
-    if (outcome === 'canceled') {
-      markCommandCanceled();
-      return;
-    }
+    // A ctrl-c already printed "Installer canceled by user", and runWithCore
+    // recorded the cancel (so runCli makes no skills refresh offer either).
+    // Offering setup now would open a prompt the user has to cancel a second
+    // time, so end here with the same exit code (0) a canceled install has
+    // always had.
+    if (outcome === 'canceled') return;
 
     // One consented moment offers skills + MCP together. Self-gating
     // (human/TTY-only, decline-respecting) and best-effort — never fails install.

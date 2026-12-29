@@ -6,12 +6,12 @@ import { runWithCore } from './run-with-core.js';
 import { runAgent } from './agent-interface.js';
 import { configureAuthkitApplication } from './authkit-application-setup.js';
 import { setOutputMode } from '../utils/output.js';
-import { armCancelExit } from './cancel-exit.js';
+import { markCommandCanceled } from './command-cancel.js';
 
 vi.mock('./agent-interface.js', () => ({ initializeAgent: vi.fn(), runAgent: vi.fn(async () => ({})) }));
 // A real backstop would exit the test worker. Record arming; keep the flush.
-vi.mock('./cancel-exit.js', () => ({
-  armCancelExit: vi.fn(),
+vi.mock('./command-cancel.js', () => ({
+  markCommandCanceled: vi.fn(),
   flushWithinCancelBound: vi.fn(async (flush: Promise<unknown>) => {
     await flush;
   }),
@@ -113,7 +113,7 @@ it.each([undefined, 'http://app.fizzy.localhost:3006/auth/callback'])(
       noGitCheck: true,
     });
     expect(outcome).toBe('completed');
-    expect(armCancelExit).not.toHaveBeenCalled();
+    expect(markCommandCanceled).not.toHaveBeenCalled();
     expect(runAgent).toHaveBeenCalledOnce();
     expect(configureAuthkitApplication).toHaveBeenCalledOnce();
     expect(vi.mocked(runAgent).mock.invocationCallOrder[0]).toBeLessThan(
@@ -179,8 +179,10 @@ it('reports a single ctrl-c as a canceled run, not a finished one', async () => 
   // The cancel reaches the agent, which aborts the SDK query and its subprocess.
   const agentOptions = vi.mocked(runAgent).mock.calls[0][2];
   expect(agentOptions.abortSignal?.aborted).toBe(true);
-  // The exit backstop is armed at the cancel, in parallel with cleanup.
-  expect(armCancelExit).toHaveBeenCalledOnce();
+  // The cancel is recorded and the exit backstop armed at the cancel, in
+  // parallel with cleanup.
+  expect(markCommandCanceled).toHaveBeenCalledOnce();
+  expect(markCommandCanceled).toHaveBeenCalledWith({ exitWithinBound: true });
 });
 
 it('does not arm the exit backstop when the install fails', async () => {
@@ -215,5 +217,5 @@ it('does not arm the exit backstop when the install fails', async () => {
       noGitCheck: true,
     }),
   ).rejects.toThrow();
-  expect(armCancelExit).not.toHaveBeenCalled();
+  expect(markCommandCanceled).not.toHaveBeenCalled();
 });
