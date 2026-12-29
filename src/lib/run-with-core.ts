@@ -524,7 +524,10 @@ export async function runWithCore(options: InstallerOptions): Promise<InstallerR
         configureInstallEnvironment(input.context),
       ),
 
-      runAgent: fromPromise<AgentOutput, { context: InstallerMachineContext }>(async ({ input }) => {
+      // XState aborts `signal` when the machine leaves this state, e.g. on
+      // CANCEL. The agent passes it to the SDK so the `claude` subprocess stops:
+      // under the full-screen installer, ctrl-c never reaches it as a signal.
+      runAgent: fromPromise<AgentOutput, { context: InstallerMachineContext }>(async ({ input, signal }) => {
         const { context } = input;
         const { options: installerOptions, integration, credentials } = context;
 
@@ -540,6 +543,7 @@ export async function runWithCore(options: InstallerOptions): Promise<InstallerR
             clientId: credentials?.clientId,
             credentialSource: context.credentialSource,
             emitter: context.emitter,
+            abortSignal: signal,
           };
           const summary = await runIntegrationInstallerFn(integration, agentOptions);
           let applicationSetup;

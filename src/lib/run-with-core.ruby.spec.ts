@@ -167,4 +167,7 @@ it('reports a single ctrl-c as a canceled run, not a finished one', async () => 
   expect(outcome).toBe('canceled');
   expect(runAgent).toHaveBeenCalledOnce();
   expect(configureAuthkitApplication).not.toHaveBeenCalled();
+  // The cancel reaches the agent, which aborts the SDK query and its subprocess.
+  const agentOptions = vi.mocked(runAgent).mock.calls[0][2];
+  expect(agentOptions.abortSignal?.aborted).toBe(true);
 });
