@@ -816,6 +816,8 @@ describe('runAgent cancellation', () => {
           { once: true },
         );
       });
+      // Never reached: the query yields no messages before the abort.
+      yield* [];
     }
     return responseGenerator();
   }
@@ -880,6 +882,8 @@ describe('runAgent cancellation', () => {
     mockQuery.mockImplementation(({ options }: QueryArgs) => {
       async function* responseGenerator(): AsyncGenerator<never> {
         await new Promise((resolve) => options.abortController.signal.addEventListener('abort', resolve));
+        // Ends with no messages once aborted.
+        yield* [];
       }
       return responseGenerator();
     });
