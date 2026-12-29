@@ -48,7 +48,7 @@ describe('handleInstall', () => {
   });
 
   it('runs the setup offer after a successful install', async () => {
-    vi.mocked(runInstaller).mockResolvedValue(undefined as any);
+    vi.mocked(runInstaller).mockResolvedValue('completed');
 
     await expect(handleInstall({ _: ['install'], $0: 'workos' } as any)).resolves.toBeUndefined();
 
@@ -61,6 +61,18 @@ describe('handleInstall', () => {
     expect(setupOrder).toBeGreaterThan(runInstallerOrder);
   });
 
+  // ctrl-c already printed "Installer canceled by user". Offering setup after it
+  // opened a prompt the user had to cancel a second time.
+  it('ends a canceled install without offering setup, exiting as a cancel always has', async () => {
+    vi.mocked(runInstaller).mockResolvedValue('canceled');
+
+    await expect(handleInstall({ _: ['install'], $0: 'workos' } as any)).resolves.toBeUndefined();
+
+    expect(runInstaller).toHaveBeenCalledOnce();
+    expect(maybeRunSetupAfter).not.toHaveBeenCalled();
+    expect(exitWithError).not.toHaveBeenCalled();
+  });
+
   it('does not run setup when runInstaller throws', async () => {
     vi.mocked(runInstaller).mockRejectedValue(new Error('install failed'));
 
@@ -71,7 +83,7 @@ describe('handleInstall', () => {
   });
 
   it('surfaces a CliExit if the setup offer throws (defense in depth)', async () => {
-    vi.mocked(runInstaller).mockResolvedValue(undefined as any);
+    vi.mocked(runInstaller).mockResolvedValue('completed');
     // In production maybeRunSetupAfter never throws; this tests the outer catch.
     vi.mocked(maybeRunSetupAfter).mockRejectedValue(new Error('setup exploded'));
 
@@ -126,7 +138,7 @@ describe('handleInstall', () => {
 
   describe('CI-mode required-arg validation', () => {
     it('WORKOS_MODE=ci requires --api-key (validation triggered without the --ci flag)', async () => {
-      vi.mocked(runInstaller).mockResolvedValue(undefined as any);
+      vi.mocked(runInstaller).mockResolvedValue('completed');
       setInteractionMode({ mode: 'ci', source: 'env' });
 
       await handleInstall({ _: ['install'], $0: 'workos' } as any);
@@ -137,7 +149,7 @@ describe('handleInstall', () => {
     });
 
     it('WORKOS_MODE=ci with all required args does not error', async () => {
-      vi.mocked(runInstaller).mockResolvedValue(undefined as any);
+      vi.mocked(runInstaller).mockResolvedValue('completed');
       setInteractionMode({ mode: 'ci', source: 'env' });
 
       await handleInstall({
@@ -152,7 +164,7 @@ describe('handleInstall', () => {
     });
 
     it('default (human) mode does not trigger CI validation', async () => {
-      vi.mocked(runInstaller).mockResolvedValue(undefined as any);
+      vi.mocked(runInstaller).mockResolvedValue('completed');
       await handleInstall({ _: ['install'], $0: 'workos' } as any);
 
       expect(exitWithError).not.toHaveBeenCalled();

@@ -89,7 +89,7 @@ it.each([undefined, 'http://app.fizzy.localhost:3006/auth/callback'])(
       return true;
     });
     setOutputMode('json');
-    await runWithCore({
+    const outcome = await runWithCore({
       installDir: directory,
       integration: 'ruby',
       apiKey: 'sk_test_synthetic',
@@ -104,6 +104,7 @@ it.each([undefined, 'http://app.fizzy.localhost:3006/auth/callback'])(
       noCommit: true,
       noGitCheck: true,
     });
+    expect(outcome).toBe('completed');
     expect(runAgent).toHaveBeenCalledOnce();
     expect(configureAuthkitApplication).toHaveBeenCalledOnce();
     expect(vi.mocked(runAgent).mock.invocationCallOrder[0]).toBeLessThan(
@@ -127,3 +128,43 @@ it.each([undefined, 'http://app.fizzy.localhost:3006/auth/callback'])(
     expect(fetch).not.toHaveBeenCalled();
   },
 );
+
+// The canceled run used to resolve exactly like a finished one, so `handleInstall`
+// went on to offer setup and the user had to press ctrl-c a second time.
+it('reports a single ctrl-c as a canceled run, not a finished one', async () => {
+  vi.clearAllMocks();
+  directory = await mkdtemp(join(tmpdir(), 'ruby-cancel-'));
+  await mkdir(join(directory, 'config'));
+  await writeFile(join(directory, 'Gemfile'), 'gem "rails"');
+  await writeFile(join(directory, 'config/puma.rb'), 'port 4100');
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => {
+      throw new Error('Unexpected network');
+    }),
+  );
+  vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  // ctrl-c while the agent is working; the agent never finishes on its own.
+  vi.mocked(runAgent).mockImplementationOnce(() => {
+    process.emit('SIGINT');
+    return new Promise(() => {});
+  });
+  setOutputMode('json');
+  const outcome = await runWithCore({
+    installDir: directory,
+    integration: 'ruby',
+    apiKey: 'sk_test_synthetic',
+    clientId: 'client_synthetic',
+    ci: true,
+    debug: false,
+    local: false,
+    forceInstall: false,
+    skipAuth: true,
+    noBranch: true,
+    noCommit: true,
+    noGitCheck: true,
+  });
+  expect(outcome).toBe('canceled');
+  expect(runAgent).toHaveBeenCalledOnce();
+  expect(configureAuthkitApplication).not.toHaveBeenCalled();
+});

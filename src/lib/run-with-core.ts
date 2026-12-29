@@ -382,7 +382,13 @@ export function resolveAdapterKind(options: Pick<InstallerOptions, 'ci' | 'noTui
   });
 }
 
-export async function runWithCore(options: InstallerOptions): Promise<void> {
+/**
+ * How an installer run ended without throwing. A failure rejects instead, so a
+ * caller only needs to tell a finished run from a user cancel (ctrl-c).
+ */
+export type InstallerRunOutcome = 'completed' | 'canceled';
+
+export async function runWithCore(options: InstallerOptions): Promise<InstallerRunOutcome> {
   // Initialize debug/logging early so we capture all failures
   initLogFile();
   if (options.debug) {
@@ -777,7 +783,7 @@ export async function runWithCore(options: InstallerOptions): Promise<void> {
   process.on('SIGINT', handleSigint);
 
   try {
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<InstallerRunOutcome>((resolve, reject) => {
       actor!.subscribe({
         complete: () => {
           const snapshot = actor!.getSnapshot();
@@ -787,9 +793,9 @@ export async function runWithCore(options: InstallerOptions): Promise<void> {
             reject(err ?? new Error('Wizard failed'));
           } else if (snapshot.value === 'canceled') {
             installerStatus = 'cancelled';
-            resolve();
+            resolve('canceled');
           } else {
-            resolve();
+            resolve('completed');
           }
         },
         error: (err) => {
