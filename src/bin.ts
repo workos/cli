@@ -3577,11 +3577,6 @@ async function runCli(): Promise<void> {
     }
     await telemetryClient.flush().catch(() => {});
   }
-
-  // After a canceled install, exit within a bounded time once the cleanup above
-  // is done, even if something the cancel didn't reach still holds the loop.
-  const { armCanceledInstallExit } = await import('./lib/post-command.js');
-  armCanceledInstallExit();
 }
 
 runCli();

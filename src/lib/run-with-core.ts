@@ -1,4 +1,5 @@
 import { createActor, fromPromise } from 'xstate';
+import { armCancelExit, flushWithinCancelBound } from './cancel-exit.js';
 import open from 'open';
 import { installerMachine } from './installer-core.js';
 import { createInstallerEventEmitter } from './events.js';
@@ -778,6 +779,8 @@ export async function runWithCore(options: InstallerOptions): Promise<InstallerR
   analytics.sessionStart(mode, getVersion());
 
   let installerStatus: 'success' | 'error' | 'cancelled' = 'success';
+  // Set when the machine reaches 'canceled' (read in the finally below).
+  let canceled = false;
 
   // Handle ctrl+c by sending CANCEL to state machine for graceful shutdown
   const handleSigint = () => {
@@ -797,6 +800,10 @@ export async function runWithCore(options: InstallerOptions): Promise<InstallerR
             reject(err ?? new Error('Wizard failed'));
           } else if (snapshot.value === 'canceled') {
             installerStatus = 'cancelled';
+            canceled = true;
+            // Now, alongside the cleanup below, so a cleanup that hangs can't
+            // keep the CLI open past the bound.
+            armCancelExit();
             resolve('canceled');
           } else {
             resolve('completed');
@@ -831,7 +838,13 @@ export async function runWithCore(options: InstallerOptions): Promise<InstallerR
     if (finalContext?.scaffolded) {
       analytics.setTag('scaffolded', true);
     }
-    await analytics.shutdown(installerStatus);
+    // After a cancel the flush gets its own timeout, so it can't use up the
+    // exit backstop's bound.
+    if (canceled) {
+      await flushWithinCancelBound(analytics.shutdown(installerStatus));
+    } else {
+      await analytics.shutdown(installerStatus);
+    }
     await adapter.stop();
   }
 }
