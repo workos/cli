@@ -225,12 +225,26 @@ export async function resolveStagingCredentials(
   return staging;
 }
 
-export async function resolveInstallCredentials(
-  apiKey: string | undefined,
-  installDir: string | undefined,
-  skipAuth: boolean | undefined,
-  authenticate: () => Promise<unknown>,
-): Promise<void> {
+export interface ResolveInstallCredentialsOptions {
+  apiKey?: string;
+  installDir?: string;
+  skipAuth?: boolean;
+  authenticate: () => Promise<unknown>;
+  /**
+   * The project takes a browser-only SDK (the Next.js Pages Router setup):
+   * a provisioned environment's server credentials stay in CLI storage and
+   * never reach the project's env file. Required so every caller decides.
+   */
+  browserEnvOnly: boolean;
+}
+
+export async function resolveInstallCredentials({
+  apiKey,
+  installDir,
+  skipAuth,
+  authenticate,
+  browserEnvOnly,
+}: ResolveInstallCredentialsOptions): Promise<void> {
   // Explicit API key from env var or flag — user handles gateway auth separately
   const envApiKey = process.env.WORKOS_API_KEY;
   if (envApiKey) return;
@@ -285,7 +299,7 @@ export async function resolveInstallCredentials(
 
     // No existing credentials — try unclaimed env provisioning
     const { tryProvisionUnclaimedEnv } = await import('./unclaimed-env-provision.js');
-    const provisioned = await tryProvisionUnclaimedEnv({ installDir: dir });
+    const provisioned = await tryProvisionUnclaimedEnv({ installDir: dir, writeProjectEnv: !browserEnvOnly });
     if (!provisioned) {
       // Unclaimed env provisioning failed — fall back to login
       if (!skipAuth) await authenticate();

@@ -67,13 +67,13 @@ describe('help-json', () => {
       );
     });
 
-    it('only advertises App Router for the installer', () => {
+    it('advertises App Router and the Pages Router authkit-react opt-in for the installer', () => {
       const tree = buildCommandTree('install') as {
         options: { name: string; choices?: string[]; description: string }[];
       };
       const router = tree.options.find((option) => option.name === 'router');
-      expect(router?.choices).toEqual(['app']);
-      expect(router?.description).toContain('Pages-only projects are refused');
+      expect(router?.choices).toEqual(['app', 'pages']);
+      expect(router?.description).toContain('client-side authkit-react in a Pages-Router-only project');
     });
 
     it('includes global options with types and defaults', () => {

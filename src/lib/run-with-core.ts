@@ -52,11 +52,12 @@ import {
 import { detectChanges } from './post-install.js';
 import {
   assertSupportedNextJsRouter,
+  detectNextJsRouterLayout,
   getNextJsRouter,
   assertNextjsSignInRouteAvailable,
 } from '../integrations/nextjs/utils.js';
 import { detectPort, getClientEnvPrefix, getSignInPath, resolveRedirectUri } from './port-detection.js';
-import { writeEnvLocal, replaceRecoveredEnvCredentials } from './env-writer.js';
+import { writeEnvLocal, replaceRecoveredBrowserClientId, replaceRecoveredEnvCredentials } from './env-writer.js';
 import type { ConfigurationCredentials } from './configuration-recovery.js';
 import { getRegistry } from './registry.js';
 import { observeHostFailure } from './host-probe.js';
@@ -116,8 +117,13 @@ export async function detectSingleIntegration(
     const packageJson = await getPackageDotJson(options);
 
     switch (integration) {
+      // One Next.js decision: Pages-Router-only apps get authkit-react, everything else AuthKit for Next.js.
       case 'nextjs':
-        return hasPackageInstalled('next', packageJson);
+      case 'nextjs-pages': {
+        if (!hasPackageInstalled('next', packageJson)) return false;
+        const pagesOnly = (await detectNextJsRouterLayout(options.installDir)) === 'pages';
+        return integration === 'nextjs-pages' ? pagesOnly : !pagesOnly;
+      }
       case 'tanstack-start':
         return hasPackageInstalled('@tanstack/react-start', packageJson);
       case 'react-router':
@@ -201,7 +207,7 @@ export async function configureInstallEnvironment(
   const isJavascript = mod.config.metadata.language === 'javascript';
 
   if (integration === 'nextjs') {
-    assertSupportedNextJsRouter(await getNextJsRouter(installerOptions));
+    assertSupportedNextJsRouter(await getNextJsRouter(installerOptions), installerOptions);
     await assertNextjsSignInRouteAvailable(installerOptions.installDir);
   }
 
@@ -221,18 +227,24 @@ export async function configureInstallEnvironment(
   const clientPrefix = mod.config.environment.requiresApiKey
     ? undefined
     : getClientEnvPrefix(installerOptions.installDir);
+  const browserEnvOnly = Boolean(mod.config.environment.browserEnvOnly && clientPrefix);
+  // writeEnvLocal drops undefined values, so a missing or empty API key is never written.
+  const serverVars = browserEnvOnly
+    ? {}
+    : {
+        WORKOS_API_KEY: credentials.apiKey || undefined,
+        WORKOS_CLIENT_ID: credentials.clientId,
+        [redirectUriKey]: redirectUri,
+      };
+  const browserVars = clientPrefix
+    ? {
+        [`${clientPrefix}WORKOS_CLIENT_ID`]: credentials.clientId,
+        [`${clientPrefix}WORKOS_REDIRECT_URI`]: redirectUri,
+      }
+    : {};
   try {
-    writeEnvLocal(installerOptions.installDir, {
-      ...(credentials.apiKey ? { WORKOS_API_KEY: credentials.apiKey } : {}),
-      WORKOS_CLIENT_ID: credentials.clientId,
-      [redirectUriKey]: redirectUri,
-      ...(clientPrefix
-        ? {
-            [`${clientPrefix}WORKOS_CLIENT_ID`]: credentials.clientId,
-            [`${clientPrefix}WORKOS_REDIRECT_URI`]: redirectUri,
-          }
-        : {}),
-    });
+    // Browser-only SDKs keep no server session, so they get no cookie password.
+    writeEnvLocal(installerOptions.installDir, { ...serverVars, ...browserVars }, { cookiePassword: !browserEnvOnly });
   } catch (error) {
     step('env-vars', 'failed', error instanceof Error ? error.message : String(error));
     throw error;
@@ -246,13 +258,22 @@ async function credentialAdopter(
   clientId: string,
   apiKey?: string,
 ): Promise<((pair: ConfigurationCredentials) => Promise<void>) | undefined> {
-  if (
-    !apiKey ||
-    !context.credentials ||
-    !context.integration ||
-    (await getRegistry()).get(context.integration)?.config.metadata.language !== 'javascript'
-  )
-    return undefined;
+  const config = context.integration ? (await getRegistry()).get(context.integration)?.config : undefined;
+  if (!apiKey || !context.credentials || !config || config.metadata.language !== 'javascript') return undefined;
+  const browserPrefix = config.environment.browserEnvOnly ? getClientEnvPrefix(context.options.installDir) : undefined;
+  if (browserPrefix) {
+    // The app holds only the browser client ID; the recovered key stays in memory.
+    return async (pair) => {
+      await replaceRecoveredBrowserClientId(
+        context.options.installDir,
+        `${browserPrefix}WORKOS_CLIENT_ID`,
+        clientId,
+        pair.clientId,
+      );
+      Object.assign(context.credentials!, pair);
+      Object.assign(context.options, pair);
+    };
+  }
   return async (pair) => {
     await replaceRecoveredEnvCredentials(context.options.installDir, { apiKey, clientId }, pair);
     Object.assign(context.credentials!, pair);

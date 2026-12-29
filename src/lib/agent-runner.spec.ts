@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type { FrameworkConfig } from './framework-config.js';
 import type { InstallerOptions } from '../utils/types.js';
 
@@ -30,6 +33,7 @@ import { validateInstallation, quickCheckValidateAndFormat } from './validation/
 import { autoConfigureWorkOSEnvironment } from './workos-management.js';
 import { writeEnvFile, writeEnvLocal } from './env-writer.js';
 import { ensurePackageIsInstalled, getOrAskForWorkOSCredentials, getPackageDotJson } from '../utils/ui-utils.js';
+import { config as nextjsPagesConfig } from '../integrations/nextjs-pages/index.js';
 
 const options: InstallerOptions = {
   debug: false,
@@ -304,5 +308,87 @@ describe('project manifest checks', () => {
     await runAgentInstaller(config, options);
 
     expect(ensurePackageIsInstalled).toHaveBeenCalledWith(expect.anything(), 'next', 'Next.js');
+  });
+});
+
+describe('Next.js Pages Router (nextjs-pages)', () => {
+  let installDir: string;
+
+  beforeEach(async () => {
+    installDir = await mkdtemp(join(tmpdir(), 'agent-runner-nextjs-pages-'));
+    await writeFile(
+      join(installDir, 'package.json'),
+      JSON.stringify({ dependencies: { next: '15.0.0', react: '19.0.0' } }),
+    );
+  });
+
+  afterEach(async () => {
+    await rm(installDir, { recursive: true, force: true });
+  });
+
+  it('adds the Pages Router addendum and lists only the NEXT_PUBLIC_ browser vars', async () => {
+    await runAgentInstaller(nextjsPagesConfig, { ...options, installDir });
+
+    const prompt = vi.mocked(runAgent).mock.calls[0][1];
+    expect(prompt).toContain('## Next.js Pages Router');
+    expect(prompt).toContain('Instructions from workos-authkit-react');
+    expect(prompt).toContain('- NEXT_PUBLIC_WORKOS_CLIENT_ID\n');
+    expect(prompt).toContain('- NEXT_PUBLIC_WORKOS_REDIRECT_URI\n');
+    expect(prompt).not.toContain('WORKOS_COOKIE_PASSWORD');
+    expect(prompt).not.toContain('WORKOS_API_KEY');
+    expect(prompt).not.toMatch(/^- WORKOS_CLIENT_ID$/m);
+    expect(prompt).not.toMatch(/^- WORKOS_REDIRECT_URI$/m);
+    // No App Router setup reference and no pinned sign-in route.
+    expect(getReference).not.toHaveBeenCalledWith('workos-authkit-setup');
+    expect(prompt).not.toContain('## Sign-in route (Initiate login URI)');
+    expect(prompt).not.toContain('test-key');
+  });
+
+  it('does not run the App Router decline for a Pages-Router-only project', async () => {
+    await expect(runAgentInstaller(nextjsPagesConfig, { ...options, installDir })).resolves.toContain('Successfully');
+    expect(ensurePackageIsInstalled).toHaveBeenCalledWith(expect.anything(), 'next', 'Next.js');
+  });
+
+  it('writes only the NEXT_PUBLIC_ vars, without a cookie password, when run directly', async () => {
+    await runAgentInstaller(nextjsPagesConfig, { ...options, installDir, apiKey: undefined, clientId: undefined });
+
+    expect(getOrAskForWorkOSCredentials).toHaveBeenCalledWith(expect.anything(), false);
+    expect(autoConfigureWorkOSEnvironment).not.toHaveBeenCalled();
+    expect(writeEnvLocal).toHaveBeenCalledTimes(1);
+    expect(writeEnvLocal).toHaveBeenCalledWith(
+      installDir,
+      {
+        NEXT_PUBLIC_WORKOS_CLIENT_ID: 'client_test',
+        NEXT_PUBLIC_WORKOS_REDIRECT_URI: 'http://localhost:3000/',
+      },
+      { cookiePassword: false },
+    );
+    expect(writeEnvFile).not.toHaveBeenCalled();
+  });
+
+  it('leaves env writing to the caller when it supplied the client ID', async () => {
+    await runAgentInstaller(nextjsPagesConfig, { ...options, installDir, clientId: 'client_test' });
+    expect(writeEnvLocal).not.toHaveBeenCalled();
+  });
+
+  it('blocks success, and so URL setup, when the provider is still missing after retries', async () => {
+    vi.mocked(validateInstallation).mockResolvedValue({
+      passed: false,
+      framework: 'nextjs-pages',
+      durationMs: 0,
+      issues: [
+        {
+          type: 'file',
+          severity: 'error',
+          message: 'AuthKitProvider not found in pages/_app',
+          hint: 'Wrap the app in AuthKitProvider',
+        },
+      ],
+    });
+    await expect(runAgentInstaller(nextjsPagesConfig, { ...options, installDir, noValidate: false })).rejects.toThrow(
+      'Installation validation failed',
+    );
+    const retry = vi.mocked(runAgent).mock.calls[0][5];
+    expect(await retry!.validateAndFormat(installDir)).toContain('Wrap the app in AuthKitProvider');
   });
 });

@@ -42,6 +42,7 @@ interface EnvVars {
   WORKOS_CLIENT_ID: string;
   WORKOS_REDIRECT_URI?: string;
   NEXT_PUBLIC_WORKOS_REDIRECT_URI?: string;
+  NEXT_PUBLIC_WORKOS_CLIENT_ID?: string;
   WORKOS_COOKIE_PASSWORD?: string;
   WORKOS_CLAIM_TOKEN?: string;
 }
@@ -172,7 +173,11 @@ function definedVars(envVars: Partial<EnvVars>): Record<string, string> {
  * preserving comments, blank lines, and key order.
  * Auto-generates WORKOS_COOKIE_PASSWORD if not already set.
  */
-export function writeEnvLocal(installDir: string, envVars: Partial<EnvVars>): void {
+export function writeEnvLocal(
+  installDir: string,
+  envVars: Partial<EnvVars>,
+  { cookiePassword = true }: { cookiePassword?: boolean } = {},
+): void {
   const envPath = join(installDir, '.env.local');
 
   backupEnvFile(installDir, envPath);
@@ -183,8 +188,9 @@ export function writeEnvLocal(installDir: string, envVars: Partial<EnvVars>): vo
 
   const vars = definedVars(envVars);
 
-  // Generate cookie password only when neither the caller nor the file has one
-  if (!vars.WORKOS_COOKIE_PASSWORD && !existingEnv.WORKOS_COOKIE_PASSWORD) {
+  // Generate cookie password only when neither the caller nor the file has one,
+  // and only for SDKs that keep a server session.
+  if (cookiePassword && !vars.WORKOS_COOKIE_PASSWORD && !existingEnv.WORKOS_COOKIE_PASSWORD) {
     vars.WORKOS_COOKIE_PASSWORD = generateCookiePassword();
   }
 
@@ -234,6 +240,37 @@ export async function replaceRecoveredEnvCredentials(
   const temporaryName = `.env.local.recovery-${crypto.randomUUID()}`;
   ensureGitignore(installDir, '.env.local.recovery-*', ['.env.local.recovery-*', '.env*']);
   const temporary = join(installDir, temporaryName);
+  try {
+    await writeFile(temporary, updated, { flag: 'wx', mode: info.mode & 0o777 });
+    if ((await readFile(path, 'utf8')) !== content) throw new Error('Local credentials changed during recovery.');
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+/**
+ * Browser-only counterpart of `replaceRecoveredEnvCredentials`: the app holds
+ * only the prefixed client ID (e.g. NEXT_PUBLIC_WORKOS_CLIENT_ID), so recovery
+ * may change that one value and never writes an API key to the project.
+ */
+export async function replaceRecoveredBrowserClientId(
+  installDir: string,
+  key: string,
+  previousClientId: string,
+  replacementClientId: string,
+): Promise<void> {
+  if (previousClientId === replacementClientId) return;
+  const path = join(installDir, '.env.local');
+  const info = await lstat(path);
+  if (!info.isFile()) throw new Error('Credential file is not a regular file.');
+  const content = await readFile(path, 'utf8');
+  if (readAssignments(content)[key] !== previousClientId) throw new Error('Local credentials changed during setup.');
+  const updated = upsertEnvLines(content, { [key]: replacementClientId });
+  if (readAssignments(updated)[key] !== replacementClientId)
+    throw new Error('Cannot safely replace duplicate credential assignments.');
+  const temporary = join(installDir, `.env.local.recovery-${crypto.randomUUID()}`);
+  ensureGitignore(installDir, '.env.local.recovery-*', ['.env.local.recovery-*', '.env*']);
   try {
     await writeFile(temporary, updated, { flag: 'wx', mode: info.mode & 0o777 });
     if ((await readFile(path, 'utf8')) !== content) throw new Error('Local credentials changed during recovery.');

@@ -7,6 +7,7 @@ const settings = getConfig();
 
 const INTEGRATION_TO_SETTINGS_KEY: Record<string, string> = {
   nextjs: 'nextjs',
+  'nextjs-pages': 'nextjsPages',
   react: 'react',
   'tanstack-start': 'tanstackStart',
   'react-router': 'reactRouter',
@@ -47,8 +48,8 @@ export function resolveRedirectUri(
   );
 }
 
-/** The env prefix a client bundler exposes to browser code: Vite, then Create React App. */
-export function getClientEnvPrefix(installDir: string): 'VITE_' | 'REACT_APP_' | undefined {
+/** The env prefix a client bundler exposes to browser code: Next.js, Vite, then Create React App. */
+export function getClientEnvPrefix(installDir: string): 'NEXT_PUBLIC_' | 'VITE_' | 'REACT_APP_' | undefined {
   let deps: Record<string, string> = {};
   try {
     const pkg = JSON.parse(fs.readFileSync(join(installDir, 'package.json'), 'utf-8'));
@@ -56,6 +57,8 @@ export function getClientEnvPrefix(installDir: string): 'VITE_' | 'REACT_APP_' |
   } catch {
     // No readable package.json - rely on the Vite config check
   }
+  // Next.js first: a Next app can carry Vite as a test-tooling dependency.
+  if (deps.next) return 'NEXT_PUBLIC_';
   if (
     deps.vite ||
     ['vite.config.ts', 'vite.config.js', 'vite.config.mjs'].some((f) => fs.existsSync(join(installDir, f)))
@@ -251,6 +254,7 @@ export function detectPort(integration: Integration, installDir: string): number
 
   switch (integration) {
     case 'nextjs':
+    case 'nextjs-pages':
       detectedPort = parseNextConfigPort(installDir);
       break;
 

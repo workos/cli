@@ -20,7 +20,7 @@ import { initializeAgent, runAgent, type RetryConfig } from './agent-interface.j
 import { uploadEnvironmentVariablesStep } from '../steps/index.js';
 import { autoConfigureWorkOSEnvironment } from './workos-management.js';
 import { assertSupportedNextJsRouter, assertNextjsSignInRouteAvailable } from '../integrations/nextjs/utils.js';
-import { detectPort, resolveRedirectUri } from './port-detection.js';
+import { detectPort, getClientEnvPrefix, resolveRedirectUri } from './port-detection.js';
 import { buildSignInSection } from './sign-in-route.js';
 import { writeEnvFile, writeEnvLocal } from './env-writer.js';
 
@@ -30,6 +30,13 @@ import { writeEnvFile, writeEnvLocal } from './env-writer.js';
  *
  * @returns A detailed summary of what was done and next steps
  */
+/**
+ * Integrations whose validation rules gate the install: errors feed the agent's
+ * retries, and errors that survive them fail the install before any dashboard
+ * URL setup.
+ */
+const BLOCKING_VALIDATION_INTEGRATIONS: ReadonlySet<string> = new Set(['nextjs', 'nextjs-pages']);
+
 export async function runAgentInstaller(config: FrameworkConfig, options: InstallerOptions): Promise<string> {
   // Emit status for UI adapters to render
   options.emitter?.emit('status', {
@@ -66,7 +73,7 @@ export async function runAgentInstaller(config: FrameworkConfig, options: Instal
   // Reject unsupported routers before requesting credentials or changing the project.
   const frameworkContext = config.metadata.gatherContext ? await config.metadata.gatherContext(options) : {};
   if (config.metadata.integration === 'nextjs') {
-    assertSupportedNextJsRouter(frameworkContext.router);
+    assertSupportedNextJsRouter(frameworkContext.router, options);
     await assertNextjsSignInRouteAvailable(options.installDir);
   }
 
@@ -108,16 +115,30 @@ export async function runAgentInstaller(config: FrameworkConfig, options: Instal
     });
   } else if (!callerHandledConfig) {
     const redirectUri = resolveRedirectUri(config.metadata.integration, options);
+    const browserPrefix = config.environment.browserEnvOnly ? getClientEnvPrefix(options.installDir) : undefined;
 
-    // Next.js requires NEXT_PUBLIC_ prefix for client-side env vars
-    const redirectUriKey =
-      config.metadata.integration === 'nextjs' ? 'NEXT_PUBLIC_WORKOS_REDIRECT_URI' : 'WORKOS_REDIRECT_URI';
+    if (browserPrefix) {
+      // Browser-only SDK: the bundler exposes only prefixed vars, and there is
+      // no server session to sign with a cookie password.
+      writeEnvLocal(
+        options.installDir,
+        {
+          [`${browserPrefix}WORKOS_CLIENT_ID`]: clientId,
+          [`${browserPrefix}WORKOS_REDIRECT_URI`]: redirectUri,
+        },
+        { cookiePassword: false },
+      );
+    } else {
+      // Next.js requires NEXT_PUBLIC_ prefix for client-side env vars
+      const redirectUriKey =
+        config.metadata.integration === 'nextjs' ? 'NEXT_PUBLIC_WORKOS_REDIRECT_URI' : 'WORKOS_REDIRECT_URI';
 
-    writeEnvLocal(options.installDir, {
-      ...(apiKey ? { WORKOS_API_KEY: apiKey } : {}),
-      WORKOS_CLIENT_ID: clientId,
-      [redirectUriKey]: redirectUri,
-    });
+      writeEnvLocal(options.installDir, {
+        ...(apiKey ? { WORKOS_API_KEY: apiKey } : {}),
+        WORKOS_CLIENT_ID: clientId,
+        [redirectUriKey]: redirectUri,
+      });
+    }
   }
 
   // Set analytics tags from framework context
@@ -164,12 +185,11 @@ export async function runAgentInstaller(config: FrameworkConfig, options: Instal
           const quickPrompt = await quickCheckValidateAndFormat(workingDirectory);
           const security = await runInstallSecurityChecks(integration, workingDirectory);
           // Only the Next.js rules were curated for a blocking gate in this installer.
-          const errors =
-            integration === 'nextjs'
-              ? (await validateInstallation(integration, workingDirectory, { runBuild: false })).issues.filter(
-                  (issue) => issue.severity === 'error',
-                )
-              : [];
+          const errors = BLOCKING_VALIDATION_INTEGRATIONS.has(integration)
+            ? (await validateInstallation(integration, workingDirectory, { runBuild: false })).issues.filter(
+                (issue) => issue.severity === 'error',
+              )
+            : [];
           if (quickPrompt === null && security.blocking.length === 0 && errors.length === 0) return null;
           const completenessPrompt = errors.map((issue) => `${issue.message}. ${issue.hint ?? ''}`).join('\n');
           return [quickPrompt, completenessPrompt, formatSecurityFindingsForAgent(security.findings)]
@@ -240,7 +260,7 @@ export async function runAgentInstaller(config: FrameworkConfig, options: Instal
       await analytics.shutdown('error');
       throw new Error(formatBlockingSecurityError(security.blocking));
     }
-    if (integration === 'nextjs' && !validationResult.passed) {
+    if (BLOCKING_VALIDATION_INTEGRATIONS.has(integration) && !validationResult.passed) {
       await analytics.shutdown('error');
       throw new Error(
         `Installation validation failed:\n${validationResult.issues
@@ -334,13 +354,16 @@ async function buildIntegrationPrompt(
   ]);
 
   // Build env var list dynamically based on what was actually configured
-  const envVars = [
-    ...(config.environment.requiresApiKey ? ['WORKOS_API_KEY'] : []),
-    'WORKOS_CLIENT_ID',
-    config.metadata.integration === 'nextjs' ? 'NEXT_PUBLIC_WORKOS_REDIRECT_URI' : 'WORKOS_REDIRECT_URI',
-    // Only the .env.local writer generates a cookie password; non-JS SDKs configure their own.
-    ...(isJavaScript ? ['WORKOS_COOKIE_PASSWORD'] : []),
-  ];
+  // browserEnvOnly is the Next.js Pages Router setup, whose bundler prefix is NEXT_PUBLIC_.
+  const envVars = config.environment.browserEnvOnly
+    ? ['NEXT_PUBLIC_WORKOS_CLIENT_ID', 'NEXT_PUBLIC_WORKOS_REDIRECT_URI']
+    : [
+        ...(config.environment.requiresApiKey ? ['WORKOS_API_KEY'] : []),
+        'WORKOS_CLIENT_ID',
+        config.metadata.integration === 'nextjs' ? 'NEXT_PUBLIC_WORKOS_REDIRECT_URI' : 'WORKOS_REDIRECT_URI',
+        // Only the .env.local writer generates a cookie password; non-JS SDKs configure their own.
+        ...(isJavaScript ? ['WORKOS_COOKIE_PASSWORD'] : []),
+      ];
   const envVarList = envVars.map((v) => `- ${v}`).join('\n');
   const signInSection = buildSignInSection(config);
 
@@ -359,7 +382,7 @@ ${envVarList}
 ${baseContent ? `## General Guidelines\n\n${baseContent}\n\n` : ''}## Integration Instructions
 
 ${refContent}
-
+${config.prompts.integrationAddendum ? `\n${config.prompts.integrationAddendum}\n` : ''}
 ${
   baseContent && !setupContent
     ? `The references above link to workos-authkit-setup.md. It covers dashboard configuration, which this installer handles itself, and browser checks, which you can't run here, so you don't need to read it.

@@ -2,7 +2,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { writeCredentialsEnv, writeEnvLocal, replaceRecoveredEnvCredentials } from './env-writer.js';
+import {
+  writeCredentialsEnv,
+  writeEnvLocal,
+  replaceRecoveredBrowserClientId,
+  replaceRecoveredEnvCredentials,
+} from './env-writer.js';
 
 /** POSIX permission bits of `path`. */
 const modeOf = (path: string): number => statSync(path).mode & 0o777;
@@ -63,6 +68,21 @@ describe('writeEnvLocal', () => {
     writeFileSync(path, before);
     await expect(replaceRecoveredEnvCredentials(testDir, previous, replacement)).rejects.toThrow();
     expect(readFileSync(path, 'utf8')).toBe(before);
+  });
+
+  it('replaces only the browser client ID and leaves an unchanged one alone', async () => {
+    const path = join(testDir, '.env.local');
+    const before = 'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_fake\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n';
+    writeFileSync(path, before);
+    await replaceRecoveredBrowserClientId(testDir, 'NEXT_PUBLIC_WORKOS_CLIENT_ID', 'client_fake', 'client_fake');
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    await replaceRecoveredBrowserClientId(testDir, 'NEXT_PUBLIC_WORKOS_CLIENT_ID', 'client_fake', 'client_new');
+    expect(readFileSync(path, 'utf8')).toBe(
+      'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_new\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n',
+    );
+    await expect(
+      replaceRecoveredBrowserClientId(testDir, 'NEXT_PUBLIC_WORKOS_CLIENT_ID', 'client_fake', 'client_x'),
+    ).rejects.toThrow('changed');
   });
 
   it('creates .env.local when none exists', () => {
@@ -171,6 +191,46 @@ describe('writeEnvLocal', () => {
 
     const content = readFileSync(join(testDir, '.env.local'), 'utf-8');
     expect(content).toContain('WORKOS_API_KEY=sk_test_123');
+  });
+
+  describe('cookie password option', () => {
+    it('does not generate a cookie password when cookiePassword is false', () => {
+      writeEnvLocal(
+        testDir,
+        {
+          NEXT_PUBLIC_WORKOS_CLIENT_ID: 'client_test',
+          NEXT_PUBLIC_WORKOS_REDIRECT_URI: 'http://localhost:3000/',
+        },
+        { cookiePassword: false },
+      );
+
+      const content = readFileSync(join(testDir, '.env.local'), 'utf-8');
+      expect(content).toContain('NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test');
+      expect(content).toContain('NEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/');
+      expect(content).not.toContain('WORKOS_COOKIE_PASSWORD');
+    });
+
+    it('still generates a cookie password by default', () => {
+      writeEnvLocal(testDir, { WORKOS_CLIENT_ID: 'client_test' });
+
+      const content = readFileSync(join(testDir, '.env.local'), 'utf-8');
+      expect(content).toMatch(/^WORKOS_COOKIE_PASSWORD=.{32,}$/m);
+    });
+
+    it('generates a cookie password when cookiePassword is explicitly true', () => {
+      writeEnvLocal(testDir, { WORKOS_CLIENT_ID: 'client_test' }, { cookiePassword: true });
+
+      expect(readFileSync(join(testDir, '.env.local'), 'utf-8')).toMatch(/^WORKOS_COOKIE_PASSWORD=.+$/m);
+    });
+
+    it('leaves an existing cookie password in place when cookiePassword is false', () => {
+      writeFileSync(join(testDir, '.env.local'), 'WORKOS_COOKIE_PASSWORD=existing_fake_password_value_0000\n');
+      writeEnvLocal(testDir, { NEXT_PUBLIC_WORKOS_CLIENT_ID: 'client_test' }, { cookiePassword: false });
+
+      const content = readFileSync(join(testDir, '.env.local'), 'utf-8');
+      expect(content).toContain('WORKOS_COOKIE_PASSWORD=existing_fake_password_value_0000');
+      expect(content.match(/WORKOS_COOKIE_PASSWORD=/g)).toHaveLength(1);
+    });
   });
 
   describe('line preservation', () => {

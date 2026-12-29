@@ -198,4 +198,33 @@ describe('detectIssues', () => {
 
     expect(detectIssues(report).map((i) => i.code)).not.toContain('COOKIE_DOMAIN_NOT_SET');
   });
+
+  describe('Next.js Pages Router setup with authkit-react', () => {
+    function pagesReport(): Omit<DoctorReport, 'issues' | 'summary'> {
+      const report = baseReport();
+      report.framework = { name: 'Next.js', version: '15.0.0', variant: 'pages-router-authkit-react' };
+      report.environment = { ...report.environment, apiKeyConfigured: false, apiKeyType: null };
+      return report;
+    }
+
+    it('does not require an API key', () => {
+      const codes = detectIssues(pagesReport()).map((i) => i.code);
+      expect(codes).not.toContain('MISSING_API_KEY');
+    });
+
+    it('names NEXT_PUBLIC_WORKOS_CLIENT_ID when the client ID is missing', () => {
+      const report = pagesReport();
+      report.environment.clientId = null;
+      const issue = detectIssues(report).find((i) => i.code === 'MISSING_CLIENT_ID');
+      expect(issue?.message).toContain('NEXT_PUBLIC_WORKOS_CLIENT_ID');
+    });
+
+    it('still requires an API key for an App Router app', () => {
+      const report = baseReport();
+      report.framework = { name: 'Next.js', version: '15.0.0', variant: 'app-router' };
+      report.environment = { ...report.environment, apiKeyConfigured: false, apiKeyType: null };
+      const codes = detectIssues(report).map((i) => i.code);
+      expect(codes).toContain('MISSING_API_KEY');
+    });
+  });
 });

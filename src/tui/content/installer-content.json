@@ -6,6 +6,7 @@
     "go": "Go",
     "kotlin": "Spring Boot",
     "nextjs": "Next.js",
+    "nextjs-pages": "Next.js (Pages Router)",
     "node": "Express",
     "php": "PHP",
     "php-laravel": "Laravel",
@@ -192,7 +193,7 @@
       "title": "AuthKit for React",
       "body": "See how to read the signed-in user and protect parts of your React app.",
       "url": "https://workos.com/docs/authkit/react",
-      "frameworks": ["react"]
+      "frameworks": ["react", "nextjs-pages"]
     }
   ],
   "announcements": [

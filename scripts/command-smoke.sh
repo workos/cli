@@ -128,6 +128,36 @@ for command in install integrate; do
   fi
 done
 
+# Without the --router pages opt-in, --json declines a Pages-only project with
+# the opt-in in its recovery hints and writes nothing to stdout.
+out=$("$BIN" install --install-dir "$pages_project" --json --insecure-storage 2>"$SANDBOX/pages-err")
+code=$?
+err=$(cat "$SANDBOX/pages-err")
+case "$err" in
+  *'"code":"unsupported_nextjs_router"'*'"recovery"'*'install --router pages'*) json_ok=1 ;;
+  *) json_ok=0 ;;
+esac
+if [ "$code" -eq 1 ] && [ "$json_ok" -eq 1 ] && [ -z "$out" ] && [ ! -e "$pages_project/.env.local" ]; then
+  pass "install --json declines Pages Router with the authkit-react opt-in hint and a clean stdout"
+else
+  fail "install --json Pages Router decline (exit $code, stdout: $out): $err"
+fi
+
+# A URL credential in a flag must never be echoed back in the opt-in hint.
+out=$("$BIN" install --install-dir "$pages_project" --redirect-uri 'https://user:smoke-secret-7@app.example.test/' \
+  --json --insecure-storage 2>"$SANDBOX/pages-userinfo-err")
+code=$?
+err=$(cat "$SANDBOX/pages-userinfo-err")
+case "$out$err" in
+  *smoke-secret-7*) leaked=1 ;;
+  *) leaked=0 ;;
+esac
+if [ "$code" -eq 1 ] && [ "$leaked" -eq 0 ] && [ -z "$out" ]; then
+  pass "install --json Pages Router decline does not echo URL credentials"
+else
+  fail "install --json Pages Router decline leaked or failed (exit $code, stdout: $out): $err"
+fi
+
 # A pre-existing sign-in page must not be overwritten by a route handler.
 signin_project="$SANDBOX/signin-project"
 mkdir -p "$signin_project/src/app/(auth)/sign-in"

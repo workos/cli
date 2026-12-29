@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { detectSingleIntegration, resolveAdapterKind, resolveCredentialSource } from './run-with-core.js';
 import { setOutputMode } from '../utils/output.js';
@@ -75,6 +75,84 @@ describe('detectSingleIntegration', () => {
 
     const result = await detectSingleIntegration('kotlin', { installDir: dir });
     expect(result).toBe(true);
+  });
+});
+
+describe('detectSingleIntegration — Next.js router layout', () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'detect-next-'));
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({ dependencies: { next: '15.0.0', react: '19.0.0', 'react-dom': '19.0.0' } }),
+    );
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function file(path: string, content = 'export default function Component() { return null; }') {
+    await mkdir(dirname(join(dir, path)), { recursive: true });
+    await writeFile(join(dir, path), content);
+  }
+
+  async function detect() {
+    const [nextjs, nextjsPages, react] = await Promise.all(
+      ['nextjs', 'nextjs-pages', 'react'].map((integration) =>
+        detectSingleIntegration(integration, { installDir: dir }),
+      ),
+    );
+    return { nextjs, nextjsPages, react };
+  }
+
+  it.each(['pages/_app.tsx', 'src/pages/_app.tsx'])(
+    'routes a Pages-Router-only project (%s) to nextjs-pages, not nextjs',
+    async (appFile) => {
+      await file(appFile);
+      expect(await detect()).toEqual({ nextjs: false, nextjsPages: true, react: false });
+    },
+  );
+
+  it.each(['pages/index.tsx', 'src/pages/about.jsx', 'pages/blog/[slug].mdx'])(
+    'routes a Pages-Router-only project without _app (%s) to nextjs-pages',
+    async (route) => {
+      await file(route);
+      expect(await detect()).toEqual({ nextjs: false, nextjsPages: true, react: false });
+    },
+  );
+
+  it('does not count API routes alone as a Pages Router app', async () => {
+    await file('pages/api/hello.ts');
+    expect(await detect()).toEqual({ nextjs: true, nextjsPages: false, react: false });
+  });
+
+  it('ignores an App Router layout nested outside the project root', async () => {
+    await file('pages/index.tsx');
+    await file('examples/demo/app/layout.tsx');
+    expect(await detect()).toEqual({ nextjs: false, nextjsPages: true, react: false });
+  });
+
+  it('routes an App-Router-only project to nextjs, not nextjs-pages', async () => {
+    await file('app/layout.tsx');
+    expect(await detect()).toEqual({ nextjs: true, nextjsPages: false, react: false });
+  });
+
+  it('keeps a mixed App Router + Pages Router project on nextjs', async () => {
+    await file('app/layout.tsx');
+    await file('pages/_app.tsx');
+    expect(await detect()).toEqual({ nextjs: true, nextjsPages: false, react: false });
+  });
+
+  it('keeps a Next project with neither router tree on nextjs', async () => {
+    expect(await detect()).toEqual({ nextjs: true, nextjsPages: false, react: false });
+  });
+
+  it('does not route a Pages Router tree to nextjs-pages without the next package', async () => {
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { react: '19.0.0' } }));
+    await file('pages/_app.tsx');
+    expect(await detect()).toEqual({ nextjs: false, nextjsPages: false, react: true });
   });
 });
 

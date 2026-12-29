@@ -1,12 +1,21 @@
 import { open, readFile } from 'fs/promises';
 import { existsSync } from 'fs';
-import { join } from 'path';
+import { join, posix } from 'path';
 import fg from 'fast-glob';
 import type { ValidationResult, ValidationRules, ValidationIssue } from './types.js';
 import { runBuildValidation } from './build-validator.js';
+import {
+  type ClientAst,
+  isMarkup,
+  parseClient,
+  providerReadsEnv,
+  redirectEnvReads,
+  setsRedirectUri,
+} from './client-ast.js';
 import { detectPort, getClientEnvPrefix, getSignInPath } from '../port-detection.js';
 import { nextjsRoutePath, findNextjsSignInPage } from '../../integrations/nextjs/utils.js';
 import nextjsRules from './rules/nextjs.json' with { type: 'json' };
+import nextjsPagesRules from './rules/nextjs-pages.json' with { type: 'json' };
 import reactRouterRules from './rules/react-router.json' with { type: 'json' };
 import reactRules from './rules/react.json' with { type: 'json' };
 import tanstackStartRules from './rules/tanstack-start.json' with { type: 'json' };
@@ -14,6 +23,7 @@ import vanillaJsRules from './rules/vanilla-js.json' with { type: 'json' };
 
 const RULES_BY_FRAMEWORK: Readonly<Record<string, ValidationRules>> = {
   nextjs: nextjsRules as ValidationRules,
+  'nextjs-pages': nextjsPagesRules as ValidationRules,
   'react-router': reactRouterRules as ValidationRules,
   react: reactRules as ValidationRules,
   'tanstack-start': tanstackStartRules as ValidationRules,
@@ -268,6 +278,10 @@ export async function validateFrameworkSpecific(framework: string, projectDir: s
     case 'vanilla-js':
       await validateClientOnlyApp(framework, projectDir, issues);
       break;
+    case 'nextjs-pages':
+      await validateNextjsPagesRedirectPage(projectDir, issues);
+      await validateClientOnlyApp(framework, projectDir, issues);
+      break;
     case 'react-router':
       await validateReactRouterRedirectUri(projectDir, issues);
       await validateCookiePasswordLength(projectDir, issues, 'WORKOS_COOKIE_PASSWORD');
@@ -281,6 +295,46 @@ export async function validateFrameworkSpecific(framework: string, projectDir: s
   return issues;
 }
 
+/**
+ * authkit-react finishes sign-in on the page at the registered redirect URI
+ * (the app root unless --redirect-uri chose another path), so that page must exist.
+ */
+async function validateNextjsPagesRedirectPage(projectDir: string, issues: ValidationIssue[]) {
+  let path = '/';
+  try {
+    const env = await readFile(join(projectDir, '.env.local'), 'utf-8');
+    const value = env.match(/^NEXT_PUBLIC_WORKOS_REDIRECT_URI=(.+)$/m)?.[1].trim();
+    // dotenv strips one pair of matching quotes.
+    const uri = value?.replace(/^(['"])(.*)\1$/, '$2');
+    if (uri) path = new URL(uri).pathname;
+  } catch {
+    // A missing file or an invalid URL is reported by the env checks.
+  }
+  const route = path.replace(/^\/+|\/+$/g, '');
+  // pages/api holds server endpoints: the browser never renders AuthKitProvider there.
+  if (route === 'api' || route.startsWith('api/')) {
+    issues.push({
+      type: 'env',
+      severity: 'error',
+      message: `The redirect URI path ${path} is an API route, which never renders AuthKitProvider`,
+      hint: 'Register a browser page instead: re-run the installer with --redirect-uri pointing at a page (the default / uses pages/index.tsx), or create that page under pages/ outside pages/api.',
+    });
+    return;
+  }
+  const candidates = route ? [route, `${route}/index`] : ['index'];
+  const patterns = candidates.map((c) => `{pages,src/pages}/${fg.escapePath(c)}.{ts,tsx,js,jsx,mdx}`);
+  const pages = await fg(patterns, { cwd: projectDir });
+  if (pages.length === 0) {
+    const file = route ? `pages/${route}.tsx` : 'pages/index.tsx';
+    issues.push({
+      type: 'file',
+      severity: 'error',
+      message: `Missing page for the redirect URI path ${path}`,
+      hint: `Create ${file} (under src/pages when the app uses src/pages). AuthKit returns there after sign-in, so without it sign-in ends on a 404.`,
+    });
+  }
+}
+
 /** Check callback configuration, not whether arbitrary client routes execute. */
 async function validateClientOnlyApp(framework: string, projectDir: string, issues: ValidationIssue[]) {
   const signInPath = getSignInPath(framework);
@@ -292,15 +346,32 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
       message: `Client-side ${signInPath} route requires browser verification`,
       hint: `Open ${signInPath} while signed out and confirm it starts AuthKit sign-in without a click. Then set the app origin plus ${signInPath} as the Initiate login URI in the WorkOS dashboard; the installer leaves that setting unchanged.`,
     });
-  const { sources, complete } = await readClientSource(projectDir, prefix);
+  const { files, complete: scanned } = await readClientSource(projectDir, prefix);
+  // A script that does not parse leaves the scan as inconclusive as one cut short.
+  const asts = new Map<SourceFile, ClientAst>();
+  const unparsed: string[] = [];
+  for (const file of files) {
+    if (isMarkup(file.path)) continue;
+    const ast = parseClient(file.path, file.content);
+    if (ast) asts.set(file, ast);
+    else unparsed.push(file.path);
+  }
+  const complete = scanned && unparsed.length === 0;
   if (!complete)
     issues.push({
       type: 'file',
       severity: 'warning',
       message: 'Client source checks were incomplete; callback configuration could not be fully checked',
-      hint: 'The check is limited to 256 source files, 256 KiB per file, and 4 MiB total. Check that the SDK uses the installed redirect URI in the browser.',
+      hint: scanned
+        ? `Could not parse ${unparsed.join(', ')} as JavaScript or TypeScript, so the callback configuration was not checked there. Check that the SDK uses the installed redirect URI in the browser.`
+        : 'The check is limited to 256 source files, 256 KiB per file, and 4 MiB total. Check that the SDK uses the installed redirect URI in the browser.',
     });
-  if (complete && !sources.some((content) => content.includes('redirectUri')))
+  // Markup is read as text; a script is read through its syntax tree, and one that did not parse is skipped.
+  const passesRedirectUri = (file: SourceFile) => {
+    const ast = asts.get(file);
+    return ast ? setsRedirectUri(ast) : isMarkup(file.path) && file.content.includes('redirectUri');
+  };
+  if (complete && !files.some(passesRedirectUri))
     issues.push({
       type: 'pattern',
       severity: 'error',
@@ -309,8 +380,28 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
     });
   if (!prefix) return;
   const expected = BROWSER_REDIRECT_ENV[prefix];
+  const providerReadsExpected = (file: SourceFile) => {
+    const ast = asts.get(file);
+    const importedAst = (specifier: string) => {
+      const module = resolveModule(file.path, specifier, files);
+      return module && asts.get(module);
+    };
+    return ast !== undefined && providerReadsEnv(ast, expected, importedAst);
+  };
+  // The Pages Router setup has only the prefixed var, so a literal URI would drift from the registered one.
+  if (framework === 'nextjs-pages' && complete && !files.some(providerReadsExpected))
+    issues.push({
+      type: 'pattern',
+      severity: 'error',
+      message: `The AuthKitProvider redirectUri prop does not read ${expected}`,
+      hint: `Pass redirectUri={${expected}} to AuthKitProvider, directly or through a const bound to it. It holds the redirect URI the installer registered.`,
+    });
   const reads = new Set(
-    sources.flatMap((content) => [...content.matchAll(REDIRECT_ENV_REFERENCE)].map(([read]) => read)),
+    files.flatMap((file) => {
+      const ast = asts.get(file);
+      if (ast) return redirectEnvReads(ast);
+      return isMarkup(file.path) ? [...file.content.matchAll(REDIRECT_ENV_REFERENCE)].map(([read]) => read) : [];
+    }),
   );
   reads.delete(expected);
   for (const read of reads)
@@ -324,11 +415,30 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
 
 /** The one expression each bundler's browser code must use to read the installed redirect URI. */
 const BROWSER_REDIRECT_ENV = {
+  NEXT_PUBLIC_: 'process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI',
   VITE_: 'import.meta.env.VITE_WORKOS_REDIRECT_URI',
   REACT_APP_: 'process.env.REACT_APP_WORKOS_REDIRECT_URI',
 } satisfies Record<NonNullable<ReturnType<typeof getClientEnvPrefix>>, string>;
 
-/** A redirect URI env read, e.g. import.meta.env.VITE_WORKOS_REDIRECT_URI. */
+interface SourceFile {
+  /** Project-relative POSIX path, as fast-glob returns it. */
+  path: string;
+  content: string;
+}
+
+/** A relative or `@/` import resolved against the scanned client files. */
+function resolveModule(fromPath: string, specifier: string, files: SourceFile[]): SourceFile | undefined {
+  const bases = specifier.startsWith('.')
+    ? [posix.join(posix.dirname(fromPath), specifier)]
+    : specifier.startsWith('@/')
+      ? [specifier.slice(2), posix.join('src', specifier.slice(2))]
+      : [];
+  const extensions = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js', '/index.jsx'];
+  const candidates = new Set(bases.flatMap((base) => extensions.map((ext) => posix.normalize(base + ext))));
+  return files.find((file) => candidates.has(file.path));
+}
+
+/** A redirect URI env read in markup, e.g. import.meta.env.VITE_WORKOS_REDIRECT_URI. */
 const REDIRECT_ENV_REFERENCE = /(?:import\.meta\.env|process\.env)\.\w*WORKOS_REDIRECT_URI\b/g;
 
 const MAX_SOURCE_FILES = 256;
@@ -365,10 +475,14 @@ async function readBoundedSource(path: string, limit: number): Promise<string | 
 async function readClientSource(
   projectDir: string,
   prefix: ReturnType<typeof getClientEnvPrefix>,
-): Promise<{ sources: string[]; complete: boolean }> {
+): Promise<{ files: SourceFile[]; complete: boolean }> {
   const extension = '*.{ts,tsx,js,jsx,mjs,html,htm}';
   const files = fg.stream(
-    prefix === 'REACT_APP_' ? [`src/**/${extension}`] : [extension, `{src,app,client}/**/${extension}`],
+    prefix === 'REACT_APP_'
+      ? [`src/**/${extension}`]
+      : prefix === 'NEXT_PUBLIC_'
+        ? [`{pages,src,components,lib}/**/${extension}`]
+        : [extension, `{src,app,client}/**/${extension}`],
     {
       cwd: projectDir,
       followSymbolicLinks: false,
@@ -382,20 +496,21 @@ async function readClientSource(
       ],
     },
   );
-  const sources: string[] = [];
+  const read: SourceFile[] = [];
+  const result = (complete: boolean) => ({ files: read, complete });
   let remaining = MAX_SCAN_BYTES;
   try {
     for await (const file of files) {
-      if (sources.length >= MAX_SOURCE_FILES) return { sources, complete: false };
+      if (read.length >= MAX_SOURCE_FILES) return result(false);
       const content = await readBoundedSource(join(projectDir, String(file)), Math.min(MAX_SOURCE_BYTES, remaining));
-      if (content === undefined) return { sources, complete: false };
+      if (content === undefined) return result(false);
       remaining -= Buffer.byteLength(content);
-      sources.push(content);
+      read.push({ path: String(file), content });
     }
   } catch {
-    return { sources, complete: false };
+    return result(false);
   }
-  return { sources, complete: true };
+  return result(true);
 }
 
 /**

@@ -2160,8 +2160,9 @@ const commands: CommandSchema[] = [
       {
         name: 'router',
         type: 'string',
-        description: 'Use Next.js App Router in mixed projects (Pages-only projects are refused)',
-        choices: ['app'],
+        description:
+          'Next.js router: app uses App Router in mixed projects; pages sets up client-side authkit-react in a Pages-Router-only project',
+        choices: ['app', 'pages'],
         required: false,
         hidden: false,
       },

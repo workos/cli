@@ -102,6 +102,13 @@ export interface EnvironmentConfig {
   requiresApiKey: boolean;
 
   /**
+   * Write only the browser-prefixed client ID and redirect URI (e.g.
+   * NEXT_PUBLIC_WORKOS_CLIENT_ID): no unprefixed copies and no cookie password,
+   * which a browser-only SDK never reads.
+   */
+  browserEnvOnly?: boolean;
+
+  /**
    * Build the environment variables object for this framework.
    * Returns the exact variable names and values to upload to hosting providers.
    */
@@ -129,6 +136,13 @@ export interface PromptConfig {
    * For React Native: "- Platform: Expo"
    */
   getAdditionalContextLines?: (context: any) => string[];
+
+  /**
+   * Optional: Framework-specific instructions placed after the skill reference,
+   * for when the reference targets a different host (e.g. the React SPA
+   * reference used inside a Next.js Pages Router app).
+   */
+  integrationAddendum?: string;
 }
 
 /**

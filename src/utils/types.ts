@@ -137,8 +137,11 @@ export type InstallerOptions = {
    */
   pm?: string;
 
-  /** Select App Router in mixed projects; Pages-only projects remain unsupported. */
-  router?: 'app';
+  /**
+   * `app` selects App Router in mixed projects. `pages` opts a Pages-Router-only
+   * project into the client-side authkit-react setup.
+   */
+  router?: 'app' | 'pages';
 };
 
 export interface Feature {

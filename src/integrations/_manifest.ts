@@ -6,16 +6,17 @@ import * as integration1 from './elixir/index.js';
 import * as integration2 from './go/index.js';
 import * as integration3 from './kotlin/index.js';
 import * as integration4 from './nextjs/index.js';
-import * as integration5 from './node/index.js';
-import * as integration6 from './php/index.js';
-import * as integration7 from './php-laravel/index.js';
-import * as integration8 from './python/index.js';
-import * as integration9 from './react/index.js';
-import * as integration10 from './react-router/index.js';
-import * as integration11 from './ruby/index.js';
-import * as integration12 from './sveltekit/index.js';
-import * as integration13 from './tanstack-start/index.js';
-import * as integration14 from './vanilla-js/index.js';
+import * as integration5 from './nextjs-pages/index.js';
+import * as integration6 from './node/index.js';
+import * as integration7 from './php/index.js';
+import * as integration8 from './php-laravel/index.js';
+import * as integration9 from './python/index.js';
+import * as integration10 from './react/index.js';
+import * as integration11 from './react-router/index.js';
+import * as integration12 from './ruby/index.js';
+import * as integration13 from './sveltekit/index.js';
+import * as integration14 from './tanstack-start/index.js';
+import * as integration15 from './vanilla-js/index.js';
 
 export const integrationModules = {
   dotnet: integration0,
@@ -23,14 +24,15 @@ export const integrationModules = {
   go: integration2,
   kotlin: integration3,
   nextjs: integration4,
-  node: integration5,
-  php: integration6,
-  'php-laravel': integration7,
-  python: integration8,
-  react: integration9,
-  'react-router': integration10,
-  ruby: integration11,
-  sveltekit: integration12,
-  'tanstack-start': integration13,
-  'vanilla-js': integration14,
+  'nextjs-pages': integration5,
+  node: integration6,
+  php: integration7,
+  'php-laravel': integration8,
+  python: integration9,
+  react: integration10,
+  'react-router': integration11,
+  ruby: integration12,
+  sveltekit: integration13,
+  'tanstack-start': integration14,
+  'vanilla-js': integration15,
 } satisfies Record<string, IntegrationModule>;

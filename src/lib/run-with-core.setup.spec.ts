@@ -105,6 +105,124 @@ describe('Next.js environment preparation', () => {
   });
 });
 
+describe('client SDK environment preparation', () => {
+  it('writes server and prefixed vars without an API key line when none is available', async () => {
+    await writeFile(
+      join(directory, 'package.json'),
+      JSON.stringify({ dependencies: { react: '19.0.0', vite: '6.0.0' } }),
+    );
+    await configureInstallEnvironment({ options, integration: 'react', credentials: { clientId: 'client_test' } });
+    const env = await readFile(join(directory, '.env.local'), 'utf8');
+    expect(env).toMatch(/^WORKOS_CLIENT_ID=client_test$/m);
+    expect(env).toMatch(/^VITE_WORKOS_CLIENT_ID=client_test$/m);
+    expect(env).toMatch(/^WORKOS_COOKIE_PASSWORD=/m);
+    expect(env).not.toContain('WORKOS_API_KEY');
+    expect(env).not.toContain('undefined');
+  });
+});
+
+describe('Next.js Pages Router (nextjs-pages) environment preparation', () => {
+  beforeEach(async () => {
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }));
+    await mkdir(join(directory, 'pages'), { recursive: true });
+    await writeFile(join(directory, 'pages/_app.tsx'), 'export default function App() { return null; }');
+  });
+
+  const envLines = async () =>
+    (await readFile(join(directory, '.env.local'), 'utf8')).split('\n').filter((line) => /^\w+=/.test(line));
+
+  it.each([
+    ['without an API key', { clientId: 'client_test' }],
+    ['even when an API key is available', { apiKey: 'sk_test_fake', clientId: 'client_test' }],
+  ])('writes only the NEXT_PUBLIC_ browser vars %s', async (_label, credentials) => {
+    await configureInstallEnvironment({
+      options: { ...options, router: undefined },
+      integration: 'nextjs-pages',
+      credentials,
+    });
+    expect(await envLines()).toEqual([
+      'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test',
+      'NEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/',
+    ]);
+    const env = await readFile(join(directory, '.env.local'), 'utf8');
+    expect(env).not.toMatch(/^WORKOS_CLIENT_ID=/m);
+    expect(env).not.toMatch(/^WORKOS_REDIRECT_URI=/m);
+    expect(env).not.toContain('WORKOS_API_KEY');
+    expect(env).not.toContain('WORKOS_COOKIE_PASSWORD');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not decline the Pages-Router-only project the nextjs integration rejects', async () => {
+    const emitter = createInstallerEventEmitter();
+    const events: string[] = [];
+    emitter.on('config:step', ({ step, status }) => events.push(`${step} ${status}`));
+    await expect(
+      configureInstallEnvironment({
+        options: { ...options, router: undefined },
+        integration: 'nextjs-pages',
+        credentials: { clientId: 'client_test' },
+        emitter,
+      }),
+    ).resolves.toBeUndefined();
+    expect(events).toEqual(['env-vars started', 'env-vars done']);
+  });
+
+  it('uses the dev script port in the redirect URI', async () => {
+    await writeFile(
+      join(directory, 'package.json'),
+      JSON.stringify({ dependencies: { next: '15.0.0' }, scripts: { dev: 'next dev -p 4000' } }),
+    );
+    await configureInstallEnvironment({
+      options: { ...options, router: undefined },
+      integration: 'nextjs-pages',
+      credentials: { clientId: 'client_test' },
+    });
+    expect(await envLines()).toContain('NEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:4000/');
+  });
+
+  describe('credential recovery during URL setup', () => {
+    const publicEnv =
+      'NEXT_PUBLIC_WORKOS_CLIENT_ID=client_test\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n';
+
+    const recoverWith = async (pair: { apiKey: string; clientId: string }) => {
+      vi.mocked(configureAuthkitApplication).mockReset();
+      vi.mocked(configureAuthkitApplication).mockImplementation(async (setup, _clientId, _apiKey, opts) => {
+        await opts?.adoptCredentials?.(pair);
+        return { ...setup, verified: true, callbackRegistered: true };
+      });
+      const credentials = { apiKey: 'sk_test_fake_old', clientId: 'client_test' };
+      await configureOtherApplicationUrls(
+        {
+          options: { ...options, router: undefined },
+          integration: 'nextjs-pages',
+          credentials,
+          emitter: createInstallerEventEmitter(),
+        },
+        credentials.clientId,
+        credentials.apiKey,
+      );
+      return credentials;
+    };
+
+    it('adopts a recovered same-client key in memory without writing it to the app', async () => {
+      await writeFile(join(directory, '.env.local'), publicEnv);
+      const credentials = await recoverWith({ apiKey: 'sk_test_fake_new', clientId: 'client_test' });
+      expect(credentials).toEqual({ apiKey: 'sk_test_fake_new', clientId: 'client_test' });
+      expect(await readFile(join(directory, '.env.local'), 'utf8')).toBe(publicEnv);
+    });
+
+    it('updates only the browser client ID when recovery switches clients', async () => {
+      await writeFile(join(directory, '.env.local'), `# mine\nDATABASE_URL=postgres://localhost/app\n${publicEnv}`);
+      await recoverWith({ apiKey: 'sk_test_fake_new', clientId: 'client_other' });
+      const env = await readFile(join(directory, '.env.local'), 'utf8');
+      expect(env).toBe(
+        '# mine\nDATABASE_URL=postgres://localhost/app\nNEXT_PUBLIC_WORKOS_CLIENT_ID=client_other\nNEXT_PUBLIC_WORKOS_REDIRECT_URI=http://localhost:3000/\n',
+      );
+      expect(env).not.toContain('WORKOS_API_KEY');
+    });
+  });
+});
+
 describe('dashboard checklist reporting', () => {
   const record = () => {
     const emitter = createInstallerEventEmitter();

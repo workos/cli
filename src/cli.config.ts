@@ -41,6 +41,13 @@ export const config = {
       callbackPath: '/auth/callback',
       signInPath: '/sign-in',
     },
+    // Client-side authkit-react in a Pages-Router-only Next.js app. authkit-react
+    // finishes sign-in on whichever page loads at the redirect path, so the app
+    // root needs no callback page.
+    nextjsPages: {
+      port: 3000,
+      callbackPath: '/',
+    },
     react: {
       port: 5173,
       callbackPath: '/callback',

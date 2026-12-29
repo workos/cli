@@ -93,6 +93,24 @@ describe('handleInstall', () => {
         code: 'unsupported_framework_version',
         message: 'Next.js 14 is unsupported',
       });
+      expect(vi.mocked(exitWithError).mock.calls[0][0].recovery).toBeUndefined();
+    });
+
+    it('passes recovery hints through in JSON mode', async () => {
+      const { InstallDeclinedError } = await import('../lib/installer-errors.js');
+      const recovery = { hints: [{ description: 'Opt in', command: 'workos install --router pages' }] };
+      vi.mocked(runInstaller).mockRejectedValue(
+        new InstallDeclinedError('Pages Router', 'unsupported_nextjs_router', recovery),
+      );
+      vi.mocked(isJsonMode).mockReturnValue(true);
+
+      await expect(handleInstall({ _: ['install'], $0: 'workos' } as any)).rejects.toThrow(CliExit);
+
+      expect(exitWithError).toHaveBeenCalledWith({
+        code: 'unsupported_nextjs_router',
+        message: 'Pages Router',
+        recovery,
+      });
     });
 
     it.each([

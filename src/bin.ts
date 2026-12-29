@@ -297,8 +297,9 @@ const installerOptions = {
     type: 'string' as const,
   },
   router: {
-    choices: ['app'] as const,
-    describe: 'Use Next.js App Router in mixed projects (Pages-only projects are refused)',
+    choices: ['app', 'pages'] as const,
+    describe:
+      'Next.js router: app uses App Router in mixed projects; pages sets up client-side authkit-react in a Pages-Router-only project',
     type: 'string' as const,
   },
   ...forceOption,
@@ -3232,13 +3233,22 @@ async function runCli(): Promise<void> {
         await applyInsecureStorage(argv.insecureStorage);
         // Preflight must precede credential provisioning and project writes.
         const preflight = await import('./lib/preflight-authkit.js');
-        await preflight.assertInstallPreflight({
+        const { nextjsPages } = await preflight.assertInstallPreflight({
           installDir: argv.installDir ?? process.cwd(),
           force: argv.force,
           router: argv.router,
+          redirectUri: argv.redirectUri,
+          homepageUrl: argv.homepageUrl,
+          ci: argv.ci,
         });
         warnDeprecatedInstallerGitFlags(argv);
-        await resolveInstallCredentials(argv.apiKey, argv.installDir, argv.skipAuth, ensureAuthenticated);
+        await resolveInstallCredentials({
+          apiKey: argv.apiKey,
+          installDir: argv.installDir,
+          skipAuth: argv.skipAuth,
+          authenticate: ensureAuthenticated,
+          browserEnvOnly: nextjsPages,
+        });
         const { handleInstall } = await import('./commands/install.js');
         await handleInstall(argv);
       },
@@ -3486,8 +3496,15 @@ async function runCli(): Promise<void> {
         // After the confirm above (two prompts back to back is worse UX), but
         // still before credential resolution touches the project.
         const preflight = await import('./lib/preflight-authkit.js');
-        await preflight.assertInstallPreflight({ installDir: process.cwd(), force: argv.force });
-        await resolveInstallCredentials(undefined, undefined, false, ensureAuthenticated);
+        const { nextjsPages } = await preflight.assertInstallPreflight({
+          installDir: process.cwd(),
+          force: argv.force,
+        });
+        await resolveInstallCredentials({
+          skipAuth: false,
+          authenticate: ensureAuthenticated,
+          browserEnvOnly: nextjsPages,
+        });
 
         const { handleInstall } = await import('./commands/install.js');
         await handleInstall(argv);
@@ -3542,7 +3559,7 @@ async function runCli(): Promise<void> {
         success: false,
         options: { flags, reason: 'validation_error', errorCode: error.code },
       };
-      outputError({ code: error.code, message: error.message });
+      outputError({ code: error.code, message: error.message, recovery: error.recovery });
     } else if (error instanceof PromptUnavailableError) {
       // A prompt was attempted where the user can't answer (--json, or non-TTY
       // stdin) on a direct command. Not a crash — surface a clear, structured
