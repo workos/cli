@@ -3,7 +3,8 @@
  * refresh stale CLI-installed skills.
  *
  * A command the user canceled with ctrl-c can still return normally (a canceled
- * install exits 0), so it marks itself here. Offering anything after a cancel
+ * install exits 0, and so does a ctrl-c at the automatic setup offer after
+ * login/install), so it marks itself here. Offering anything after a cancel
  * opens a prompt the user has to cancel a second time.
  */
 let commandCanceled = false;
