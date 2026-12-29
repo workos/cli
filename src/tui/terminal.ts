@@ -31,11 +31,19 @@ export function writeNow(stream: NodeJS.WriteStream, text: string): void {
   stream.write(text);
 }
 
-/** Put stdin back to cooked mode so the shell works normally after we exit. */
+/**
+ * Hand stdin back as we found it: cooked mode, so the shell works normally
+ * after we exit, and ref'd. Ink unrefs stdin on unmount, and readline never
+ * re-refs it, so without the ref a terminal prompt opened afterwards (the
+ * post-install "Set up now?") drew and Bun exited under it. A paused stdin
+ * that holds a ref does not keep the process alive, so a run with no prompt
+ * afterwards still exits.
+ */
 export function releaseStdin(stdin: NodeJS.ReadStream): void {
   try {
     if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
     stdin.pause?.();
+    stdin.ref?.();
   } catch {
     // Already closed.
   }
