@@ -62,7 +62,15 @@ export function setsRedirectUri(ast: ClientAst): boolean {
 export function redirectEnvReads(ast: ClientAst): string[] {
   const reads: string[] = [];
   walk(ast.program, (node) => {
-    const path = node.type === 'MemberExpression' ? memberPath(node) : undefined;
+    // Test the last key first, so a long member chain is not rebuilt at every link.
+    if (
+      node.type !== 'MemberExpression' ||
+      node.computed ||
+      node.property.type !== 'Identifier' ||
+      !node.property.name.endsWith('WORKOS_REDIRECT_URI')
+    )
+      return false;
+    const path = memberPath(node);
     if (path !== undefined && /^(?:import\.meta\.env|process\.env)\.\w*WORKOS_REDIRECT_URI$/.test(path))
       reads.push(path);
     return false;
@@ -89,9 +97,10 @@ export function providerReadsEnv(
 
   let name: string;
   let key: string | undefined;
+  const receiver = value.type === 'MemberExpression' ? unwrap(value.object) : undefined;
   if (value.type === 'Identifier') name = value.name;
-  else if (value.type === 'MemberExpression' && value.object.type === 'Identifier') {
-    name = value.object.name;
+  else if (value.type === 'MemberExpression' && receiver?.type === 'Identifier') {
+    name = receiver.name;
     key = propertyName(value);
     if (key === undefined) return false;
   } else return false;
@@ -155,13 +164,23 @@ function isEnvRead(node: SyntaxNode, envRead: string): boolean {
   return node.type === 'MemberExpression' && memberPath(node) === envRead;
 }
 
-/** A plain dotted member chain as text, e.g. `process.env.NAME`; undefined for computed or optional access. */
+/**
+ * A plain dotted member chain as text, e.g. `process.env.NAME`, with type-only
+ * wrappers on each receiver dropped; undefined for computed or optional access.
+ */
 function memberPath(node: SyntaxNode): string | undefined {
-  if (node.type === 'Identifier') return node.name;
-  if (node.type === 'MetaProperty') return `${node.meta.name}.${node.property.name}`;
-  if (node.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return undefined;
-  const object = memberPath(node.object);
-  return object === undefined ? undefined : `${object}.${node.property.name}`;
+  const keys: string[] = [];
+  let current = unwrap(node);
+  while (current.type === 'MemberExpression') {
+    if (current.computed || current.property.type !== 'Identifier') return undefined;
+    keys.push(current.property.name);
+    current = unwrap(current.object);
+  }
+  let base: string;
+  if (current.type === 'Identifier') base = current.name;
+  else if (current.type === 'MetaProperty') base = `${current.meta.name}.${current.property.name}`;
+  else return undefined;
+  return [base, ...keys.reverse()].join('.');
 }
 
 /** The key `name.key` or `name['key']` reads. */
@@ -178,12 +197,16 @@ function keyName(member: Extract<ObjectMember, { key: unknown }>): string | unde
 /** Whether value is one object literal whose key, as JavaScript reads it, is exactly envRead. */
 function objectKeyReads(value: SyntaxNode, key: string, envRead: string): boolean {
   if (value.type !== 'ObjectExpression') return false;
-  // The last property with the key wins, unless a later spread may replace it.
+  // The last property with the key wins, unless a later spread or computed key may replace it.
   const index = lastIndex(value.properties, (member) => member.type !== 'SpreadElement' && keyName(member) === key);
   const member = value.properties[index];
-  if (member?.type !== 'ObjectProperty' || value.properties.slice(index + 1).some((m) => m.type === 'SpreadElement'))
-    return false;
+  if (member?.type !== 'ObjectProperty' || value.properties.slice(index + 1).some(mayReplaceKey)) return false;
   return isEnvRead(unwrap(member.value), envRead);
+}
+
+/** Whether a later member could set a key that is not known until run time: a spread or a computed key. */
+function mayReplaceKey(member: ObjectMember): boolean {
+  return member.type === 'SpreadElement' || (member.computed && keyName(member) === undefined);
 }
 
 function lastIndex<T>(items: readonly T[], matches: (item: T) => boolean): number {
@@ -231,26 +254,20 @@ function localBinding(ancestors: SyntaxNode[], name: string): Expression | null 
 }
 
 /** Whether a binding pattern (a parameter or declarator target) introduces name. */
-function bindsName(node: SyntaxNode | null, name: string): boolean {
-  if (!node) return false;
-  switch (node.type) {
-    case 'Identifier':
-      return node.name === name;
-    case 'AssignmentPattern':
-      return bindsName(node.left, name);
-    case 'RestElement':
-      return bindsName(node.argument, name);
-    case 'TSParameterProperty':
-      return bindsName(node.parameter, name);
-    case 'ArrayPattern':
-      return node.elements.some((element) => bindsName(element, name));
-    case 'ObjectPattern':
-      return node.properties.some((property) =>
-        bindsName(property.type === 'RestElement' ? property : property.value, name),
-      );
-    default:
-      return false;
+function bindsName(pattern: SyntaxNode, name: string): boolean {
+  const pending: (SyntaxNode | null)[] = [pattern];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!node) continue;
+    if (node.type === 'Identifier' && node.name === name) return true;
+    if (node.type === 'AssignmentPattern') pending.push(node.left);
+    else if (node.type === 'RestElement') pending.push(node.argument);
+    else if (node.type === 'TSParameterProperty') pending.push(node.parameter);
+    else if (node.type === 'ArrayPattern') for (const element of node.elements) pending.push(element);
+    else if (node.type === 'ObjectPattern')
+      for (const property of node.properties) pending.push(property.type === 'RestElement' ? property : property.value);
   }
+  return false;
 }
 
 /** The module and exported name behind a named value import of local, e.g. `import { a as local } from './m'`. */
@@ -307,22 +324,28 @@ const SKIPPED_FIELDS = new Set([
 ]);
 
 /**
- * Visit every node under root depth-first, with its enclosing nodes outermost
- * first, until visit returns true. Returns whether it stopped early.
+ * Visit every node under root depth-first in source order, with its enclosing
+ * nodes outermost first, until visit returns true. Returns whether it stopped
+ * early. An explicit stack, not recursion, so deeply nested code that parsed
+ * cannot overflow the call stack here.
  */
 function walk(root: SyntaxNode, visit: (node: SyntaxNode, ancestors: readonly SyntaxNode[]) => boolean): boolean {
   const ancestors: SyntaxNode[] = [];
-  const step = (node: SyntaxNode): boolean => {
+  const pending: { node: SyntaxNode; depth: number }[] = [{ node: root, depth: 0 }];
+  while (pending.length > 0) {
+    const { node, depth } = pending.pop()!;
+    // Depth-first order means the nodes above this one are exactly the first depth entries.
+    ancestors.length = depth;
     if (visit(node, ancestors)) return true;
     ancestors.push(node);
+    const children: SyntaxNode[] = [];
     for (const [field, value] of Object.entries(node)) {
       if (SKIPPED_FIELDS.has(field)) continue;
-      for (const child of Array.isArray(value) ? value : [value]) if (isNode(child) && step(child)) return true;
+      for (const child of Array.isArray(value) ? value : [value]) if (isNode(child)) children.push(child);
     }
-    ancestors.pop();
-    return false;
-  };
-  return step(root);
+    for (let i = children.length - 1; i >= 0; i--) pending.push({ node: children[i], depth: depth + 1 });
+  }
+  return false;
 }
 
 function isNode(value: unknown): value is SyntaxNode {

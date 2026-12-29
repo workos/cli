@@ -1448,6 +1448,12 @@ describe('validateInstallation', () => {
       if (indexPage) write(join(dirname(appPath), 'index.tsx'), 'export default function Home() { return null; }');
     };
     const errors = (issues: { severity: string }[]) => issues.filter((issue) => issue.severity === 'error');
+    const INCOMPLETE = 'Client source checks were incomplete; callback configuration could not be fully checked';
+    // A parse failure skips the provider check, so a clean pass must also have read every file.
+    const expectClean = (issues: { severity: string; message: string }[]) => {
+      expect(errors(issues)).toEqual([]);
+      expect(issues.some((issue) => issue.message === INCOMPLETE)).toBe(false);
+    };
     const validate = () => validateInstallation('nextjs-pages', testDir, { runBuild: false });
 
     it.each(['pages/_app.tsx', 'src/pages/_app.tsx', 'pages/_app.jsx'])(
@@ -1455,7 +1461,7 @@ describe('validateInstallation', () => {
       async (appPath) => {
         fixture({ appPath });
         const result = await validate();
-        expect(errors(result.issues)).toEqual([]);
+        expectClean(result.issues);
         expect(result.passed).toBe(true);
       },
     );
@@ -1512,7 +1518,7 @@ describe('validateInstallation', () => {
       async (indexPath) => {
         fixture({ appPath: indexPath.startsWith('src/') ? 'src/pages/_app.tsx' : 'pages/_app.tsx', indexPage: false });
         write(indexPath, 'export default function Home() { return null; }');
-        expect(errors((await validate()).issues)).toEqual([]);
+        expectClean((await validate()).issues);
       },
     );
 
@@ -1538,7 +1544,7 @@ describe('validateInstallation', () => {
           indexPage: false,
         });
         write(aboutPath, 'export default function About() { return null; }');
-        expect(errors((await validate()).issues)).toEqual([]);
+        expectClean((await validate()).issues);
       },
     );
 
@@ -1599,7 +1605,7 @@ describe('validateInstallation', () => {
         `<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={redirectUri}>`,
       );
       fixture({ appSource: `const redirectUri = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;\n${source}` });
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     const withTarget = (prelude: string, prop = 'redirectUri={target}') =>
@@ -1612,7 +1618,7 @@ describe('validateInstallation', () => {
           'redirectUri = { target }',
         ),
       });
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it('accepts a declaration followed by an ordinary statement without a semicolon', async () => {
@@ -1621,14 +1627,14 @@ describe('validateInstallation', () => {
           'const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI // the registered URL\nconst unused = 1',
         ),
       });
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it('accepts a declaration whose initializer starts on the next line', async () => {
       fixture({
         appSource: withTarget('const target =\n  process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI\nconst unused = 1'),
       });
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it.each([
@@ -1650,7 +1656,7 @@ describe('validateInstallation', () => {
     it('accepts an aliased import from the module that exports the binding', async () => {
       fixture({ appSource: withTarget("import { redirect as target } from '@/lib/auth';") });
       write('lib/auth.ts', 'export const redirect = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;');
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it('fails when the imported module does not export the env read', async () => {
@@ -1731,8 +1737,7 @@ describe('validateInstallation', () => {
         'lib/auth-config.ts',
         'export const authConfig = { redirectUri: process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI };',
       );
-      const result = await validate();
-      expect(errors(result.issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it.each([
@@ -1762,11 +1767,9 @@ describe('validateInstallation', () => {
       });
       write('lib/auth-config.ts', `export const authConfig = ${initializer}\n`);
       const issues = (await validate()).issues;
-      if (passes) expect(errors(issues)).toEqual([]);
+      if (passes) expectClean(issues);
       else expect(issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
     });
-
-    const INCOMPLETE = 'Client source checks were incomplete; callback configuration could not be fully checked';
 
     it.each([
       ['a ternary with < in another prop', 'onRedirectCallback={() => (count < 1 ? go() : null)} redirectUri={target}'],
@@ -1781,7 +1784,7 @@ describe('validateInstallation', () => {
       ],
     ])('accepts a provider with %s', async (_label, props) => {
       fixture({ appSource: withTarget('const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;', props) });
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it.each([
@@ -1829,7 +1832,7 @@ describe('validateInstallation', () => {
           ),
         });
         const issues = (await validate()).issues;
-        if (verb === 'passes') expect(errors(issues)).toEqual([]);
+        if (verb === 'passes') expectClean(issues);
         else expect(issues).toContainEqual(expect.objectContaining({ severity: 'error', message: PROP_ERROR }));
       },
     );
@@ -1846,7 +1849,7 @@ describe('validateInstallation', () => {
       ['with a non-null assertion', 'const target =\n  process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI!;'],
     ])('accepts a const whose initializer spans several lines, %s', async (_label, declaration) => {
       fixture({ appSource: withTarget(declaration) });
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it('accepts a const declared in the App component body', async () => {
@@ -1855,7 +1858,7 @@ describe('validateInstallation', () => {
           '<AuthKitProvider clientId={process.env.NEXT_PUBLIC_WORKOS_CLIENT_ID} redirectUri={target}>',
         ).replace('return (', 'const target = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;\n  return ('),
       });
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it.each([
@@ -1884,7 +1887,7 @@ describe('validateInstallation', () => {
         'lib/auth.ts',
         'const redirect = process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI;\nexport { redirect as target };',
       );
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it('fails when the module only re-exports the binding from elsewhere', async () => {
@@ -1918,8 +1921,75 @@ describe('validateInstallation', () => {
       fixture();
       write(path, source);
       const result = await validate();
+      const warning = result.issues.find((issue) => issue.message === INCOMPLETE);
+      expect(warning?.severity).toBe('warning');
+      // The hint names the file that did not parse, not the size limits.
+      expect(warning?.hint).toContain(`Could not parse ${path}`);
+      expect(warning?.hint).not.toContain('256');
+      expect(errors(result.issues)).toEqual([]);
+    });
+
+    it.each([
+      ['a comment', 'export const broken = {\n// process.env.WORKOS_REDIRECT_URI'],
+      ['a string', "const note = 'process.env.WORKOS_REDIRECT_URI';\nexport const broken = {"],
+    ])('does not read redirect env reads from %s in a script that does not parse', async (_label, source) => {
+      fixture();
+      write('lib/broken.ts', source);
+      const result = await validate();
       expect(result.issues).toContainEqual(expect.objectContaining({ severity: 'warning', message: INCOMPLETE }));
       expect(errors(result.issues)).toEqual([]);
+    });
+
+    it('keeps the size-limit hint when the scan is cut short', async () => {
+      fixture();
+      write('lib/huge.ts', `export const big = '${'x'.repeat(300 * 1024)}';`);
+      const warning = (await validate()).issues.find((issue) => issue.message === INCOMPLETE);
+      expect(warning?.hint).toContain('256 KiB per file');
+    });
+
+    it.each([
+      ['a long sum', `export const total = 0${'+1'.repeat(65000)};`],
+      ['a long member chain', `export const deep = globalThis${'.next'.repeat(50000)};`],
+    ])('checks a valid shared module holding %s without overflowing the stack', async (_label, source) => {
+      fixture();
+      write('lib/shared.ts', source);
+      const result = await validate();
+      expect(errors(result.issues)).toEqual([]);
+      // The walk reads whatever parsed; how deep the parser itself gets depends on the
+      // thread's stack, and when it gives up the scan says so. Validation never throws.
+      const warning = result.issues.find((issue) => issue.message === INCOMPLETE);
+      if (warning) expect(warning.hint).toContain('Could not parse lib/shared.ts');
+    });
+
+    it.each([
+      ['a non-null receiver', 'redirectUri={cfg!.redirectUri}'],
+      ['a cast receiver', 'redirectUri={(cfg as typeof cfg).redirectUri}'],
+    ])('accepts a shared config read through %s', async (_label, prop) => {
+      fixture({
+        appSource: withTarget('const cfg = { redirectUri: process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI };', prop),
+      });
+      expectClean((await validate()).issues);
+    });
+
+    it('accepts an env read with a non-null assertion on process.env', async () => {
+      fixture({ appSource: withTarget('const target = process.env!.NEXT_PUBLIC_WORKOS_REDIRECT_URI;') });
+      expectClean((await validate()).issues);
+    });
+
+    it.each([
+      [
+        'a computed key',
+        "const k = 'redirectUri';\nconst cfg = { redirectUri: process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI, [k]: 'http://x' };",
+      ],
+      [
+        'a computed string key',
+        "const cfg = { redirectUri: process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI, ['redirectUri']: 'http://x' };",
+      ],
+    ])('fails when a later %s may replace the config key', async (_label, prelude) => {
+      fixture({ appSource: withTarget(prelude, 'redirectUri={cfg.redirectUri}') });
+      expect((await validate()).issues).toContainEqual(
+        expect.objectContaining({ severity: 'error', message: PROP_ERROR }),
+      );
     });
 
     it('parses a <T>x cast in a .ts module', async () => {
@@ -1945,7 +2015,7 @@ describe('validateInstallation', () => {
       fixture({
         appSource: `// was process.env.WORKOS_REDIRECT_URI\nconst note = 'import.meta.env.VITE_WORKOS_REDIRECT_URI';\n${app()}`,
       });
-      expect(errors((await validate()).issues)).toEqual([]);
+      expectClean((await validate()).issues);
     });
 
     it.each(['pages/api/auth.ts', 'src/pages/api/callback.ts'])(

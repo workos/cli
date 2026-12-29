@@ -349,21 +349,27 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
   const { files, complete: scanned } = await readClientSource(projectDir, prefix);
   // A script that does not parse leaves the scan as inconclusive as one cut short.
   const asts = new Map<SourceFile, ClientAst>();
+  const unparsed: string[] = [];
   for (const file of files) {
-    const ast = isMarkup(file.path) ? undefined : parseClient(file.path, file.content);
+    if (isMarkup(file.path)) continue;
+    const ast = parseClient(file.path, file.content);
     if (ast) asts.set(file, ast);
+    else unparsed.push(file.path);
   }
-  const complete = scanned && files.every((file) => isMarkup(file.path) || asts.has(file));
+  const complete = scanned && unparsed.length === 0;
   if (!complete)
     issues.push({
       type: 'file',
       severity: 'warning',
       message: 'Client source checks were incomplete; callback configuration could not be fully checked',
-      hint: 'The check is limited to 256 source files, 256 KiB per file, and 4 MiB total. Check that the SDK uses the installed redirect URI in the browser.',
+      hint: scanned
+        ? `Could not parse ${unparsed.join(', ')} as JavaScript or TypeScript, so the callback configuration was not checked there. Check that the SDK uses the installed redirect URI in the browser.`
+        : 'The check is limited to 256 source files, 256 KiB per file, and 4 MiB total. Check that the SDK uses the installed redirect URI in the browser.',
     });
+  // Markup is read as text; a script is read through its syntax tree, and one that did not parse is skipped.
   const passesRedirectUri = (file: SourceFile) => {
     const ast = asts.get(file);
-    return ast ? setsRedirectUri(ast) : file.content.includes('redirectUri');
+    return ast ? setsRedirectUri(ast) : isMarkup(file.path) && file.content.includes('redirectUri');
   };
   if (complete && !files.some(passesRedirectUri))
     issues.push({
@@ -393,7 +399,8 @@ async function validateClientOnlyApp(framework: string, projectDir: string, issu
   const reads = new Set(
     files.flatMap((file) => {
       const ast = asts.get(file);
-      return ast ? redirectEnvReads(ast) : [...file.content.matchAll(REDIRECT_ENV_REFERENCE)].map(([read]) => read);
+      if (ast) return redirectEnvReads(ast);
+      return isMarkup(file.path) ? [...file.content.matchAll(REDIRECT_ENV_REFERENCE)].map(([read]) => read) : [];
     }),
   );
   reads.delete(expected);
@@ -468,7 +475,7 @@ async function readBoundedSource(path: string, limit: number): Promise<string | 
 async function readClientSource(
   projectDir: string,
   prefix: ReturnType<typeof getClientEnvPrefix>,
-): Promise<{ sources: string[]; files: SourceFile[]; complete: boolean }> {
+): Promise<{ files: SourceFile[]; complete: boolean }> {
   const extension = '*.{ts,tsx,js,jsx,mjs,html,htm}';
   const files = fg.stream(
     prefix === 'REACT_APP_'
@@ -490,7 +497,7 @@ async function readClientSource(
     },
   );
   const read: SourceFile[] = [];
-  const result = (complete: boolean) => ({ sources: read.map((file) => file.content), files: read, complete });
+  const result = (complete: boolean) => ({ files: read, complete });
   let remaining = MAX_SCAN_BYTES;
   try {
     for await (const file of files) {
