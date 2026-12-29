@@ -19,6 +19,7 @@ import { getCredentials, hasCredentials } from './credentials.js';
 import { ensureValidToken } from './token-refresh.js';
 import type { InstallerEventEmitter } from './events.js';
 import { startCredentialProxy, startClaimTokenProxy, type CredentialProxyHandle } from './credential-proxy.js';
+import { AgentRunCanceledError } from './installer-errors.js';
 import { getActiveEnvironment, isUnclaimedEnvironment } from './config-store.js';
 import { getAuthkitDomain, getCliAuthClientId } from './settings.js';
 import { classifyAgentFailure, formatAgentFailure } from './failure-classifier.js';
@@ -731,7 +732,17 @@ export async function runAgent(
   const startTime = Date.now();
   const collectedText: string[] = [];
 
+  // Stops the SDK's `claude` subprocess when the installer is canceled. The
+  // credential proxy then closes in the finally below, so nothing from the
+  // agent keeps the process alive after a cancel.
+  const abortController = new AbortController();
+  const cancelRun = () => abortController.abort();
+  options.abortSignal?.addEventListener('abort', cancelRun, { once: true });
+  if (options.abortSignal?.aborted) cancelRun();
+
   try {
+    if (abortController.signal.aborted) throw new AgentRunCanceledError();
+
     let retryCount = 0;
     const maxRetries = retryConfig?.maxRetries ?? 0;
 
@@ -819,6 +830,7 @@ export async function runAgent(
         model: agentConfig.model,
         cwd: agentConfig.workingDirectory,
         permissionMode: 'acceptEdits',
+        abortController,
         env: agentConfig.sdkEnv,
         canUseTool: (toolName, input) => {
           registerEnvSecretsFromToolInput(input, agentConfig.workingDirectory);
@@ -876,6 +888,10 @@ export async function runAgent(
         /* non-critical */
       }
     }
+
+    // An aborted query may end quietly instead of throwing. Either way the
+    // run was canceled: don't go on to validate or report it as finished.
+    if (abortController.signal.aborted) throw new AgentRunCanceledError();
 
     const durationMs = Date.now() - startTime;
     const outputText = collectedText.join('\n');
@@ -938,11 +954,17 @@ export async function runAgent(
     // Don't emit agent:success here - let the state machine handle lifecycle events
     return { retryCount };
   } catch (error) {
+    // A canceled run is not an agent failure, whatever the SDK threw on abort.
+    if (abortController.signal.aborted) {
+      logInfo('Agent run canceled');
+      throw error instanceof AgentRunCanceledError ? error : new AgentRunCanceledError();
+    }
     // Don't emit events here - just log and re-throw for state machine to handle
     logError('Agent run failed:', error);
     debug('Full error:', error);
     throw error;
   } finally {
+    options.abortSignal?.removeEventListener('abort', cancelRun);
     // Always clean up proxy when agent run completes
     if (activeProxyHandle) {
       logInfo('[agent-interface] Stopping credential proxy');

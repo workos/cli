@@ -1,5 +1,5 @@
 import { readEnvironment } from './utils/environment.js';
-import { runWithCore } from './lib/run-with-core.js';
+import { runWithCore, type InstallerRunOutcome } from './lib/run-with-core.js';
 import type { InstallerOptions } from './utils/types.js';
 import { createInstallerEventEmitter } from './lib/events.js';
 import { isCiMode } from './utils/interaction-mode.js';
@@ -45,9 +45,9 @@ export type InstallerArgs = {
  * Main entry point for the wizard CLI.
  * Builds options from args and delegates to the core.
  */
-export async function runInstaller(argv: InstallerArgs): Promise<void> {
+export async function runInstaller(argv: InstallerArgs): Promise<InstallerRunOutcome> {
   const options = buildOptions(argv);
-  await runWithCore(options);
+  return runWithCore(options);
 }
 
 /**

@@ -77,6 +77,12 @@ export type InstallerOptions = {
   emitter?: import('../lib/events.js').InstallerEventEmitter;
 
   /**
+   * Aborted when the installer is canceled (ctrl-c). The agent run passes it to
+   * the SDK, which stops the `claude` subprocess.
+   */
+  abortSignal?: AbortSignal;
+
+  /**
    * Enable XState inspector - opens browser to visualize state machine live
    */
   inspect?: boolean;

@@ -1,4 +1,5 @@
 import { createActor, fromPromise } from 'xstate';
+import { flushWithinCancelBound, markCommandCanceled } from './command-cancel.js';
 import open from 'open';
 import { installerMachine } from './installer-core.js';
 import { createInstallerEventEmitter } from './events.js';
@@ -382,7 +383,13 @@ export function resolveAdapterKind(options: Pick<InstallerOptions, 'ci' | 'noTui
   });
 }
 
-export async function runWithCore(options: InstallerOptions): Promise<void> {
+/**
+ * How an installer run ended without throwing. A failure rejects instead, so a
+ * caller only needs to tell a finished run from a user cancel (ctrl-c).
+ */
+export type InstallerRunOutcome = 'completed' | 'canceled';
+
+export async function runWithCore(options: InstallerOptions): Promise<InstallerRunOutcome> {
   // Initialize debug/logging early so we capture all failures
   initLogFile();
   if (options.debug) {
@@ -518,7 +525,10 @@ export async function runWithCore(options: InstallerOptions): Promise<void> {
         configureInstallEnvironment(input.context),
       ),
 
-      runAgent: fromPromise<AgentOutput, { context: InstallerMachineContext }>(async ({ input }) => {
+      // XState aborts `signal` when the machine leaves this state, e.g. on
+      // CANCEL. The agent passes it to the SDK so the `claude` subprocess stops:
+      // under the full-screen installer, ctrl-c never reaches it as a signal.
+      runAgent: fromPromise<AgentOutput, { context: InstallerMachineContext }>(async ({ input, signal }) => {
         const { context } = input;
         const { options: installerOptions, integration, credentials } = context;
 
@@ -534,6 +544,7 @@ export async function runWithCore(options: InstallerOptions): Promise<void> {
             clientId: credentials?.clientId,
             credentialSource: context.credentialSource,
             emitter: context.emitter,
+            abortSignal: signal,
           };
           const summary = await runIntegrationInstallerFn(integration, agentOptions);
           let applicationSetup;
@@ -768,6 +779,8 @@ export async function runWithCore(options: InstallerOptions): Promise<void> {
   analytics.sessionStart(mode, getVersion());
 
   let installerStatus: 'success' | 'error' | 'cancelled' = 'success';
+  // Set when the machine reaches 'canceled' (read in the finally below).
+  let canceled = false;
 
   // Handle ctrl+c by sending CANCEL to state machine for graceful shutdown
   const handleSigint = () => {
@@ -777,7 +790,7 @@ export async function runWithCore(options: InstallerOptions): Promise<void> {
   process.on('SIGINT', handleSigint);
 
   try {
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<InstallerRunOutcome>((resolve, reject) => {
       actor!.subscribe({
         complete: () => {
           const snapshot = actor!.getSnapshot();
@@ -787,9 +800,14 @@ export async function runWithCore(options: InstallerOptions): Promise<void> {
             reject(err ?? new Error('Wizard failed'));
           } else if (snapshot.value === 'canceled') {
             installerStatus = 'cancelled';
-            resolve();
+            canceled = true;
+            // Record the cancel (no offers follow it) and arm the exit
+            // backstop now, alongside the cleanup below, so a cleanup that
+            // hangs can't keep the CLI open past the bound.
+            markCommandCanceled({ exitWithinBound: true });
+            resolve('canceled');
           } else {
-            resolve();
+            resolve('completed');
           }
         },
         error: (err) => {
@@ -821,7 +839,13 @@ export async function runWithCore(options: InstallerOptions): Promise<void> {
     if (finalContext?.scaffolded) {
       analytics.setTag('scaffolded', true);
     }
-    await analytics.shutdown(installerStatus);
+    // After a cancel the flush gets its own timeout, so it can't use up the
+    // exit backstop's bound.
+    if (canceled) {
+      await flushWithinCancelBound(analytics.shutdown(installerStatus));
+    } else {
+      await analytics.shutdown(installerStatus);
+    }
     await adapter.stop();
   }
 }

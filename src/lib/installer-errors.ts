@@ -14,3 +14,14 @@ export class InstallDeclinedError extends Error {
     this.code = code;
   }
 }
+
+/**
+ * The agent run stopped because the installer was canceled (ctrl-c), not
+ * because the agent failed. Logged as a cancel, never as an agent failure.
+ */
+export class AgentRunCanceledError extends Error {
+  constructor() {
+    super('Agent run canceled');
+    this.name = 'AgentRunCanceledError';
+  }
+}

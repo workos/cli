@@ -32,7 +32,14 @@ export async function handleInstall(argv: ArgumentsCamelCase<InstallerArgs>): Pr
   }
 
   try {
-    await runInstaller(options);
+    const outcome = await runInstaller(options);
+
+    // A ctrl-c already printed "Installer canceled by user", and runWithCore
+    // recorded the cancel (so runCli makes no skills refresh offer either).
+    // Offering setup now would open a prompt the user has to cancel a second
+    // time, so end here with the same exit code (0) a canceled install has
+    // always had.
+    if (outcome === 'canceled') return;
 
     // One consented moment offers skills + MCP together. Self-gating
     // (human/TTY-only, decline-respecting) and best-effort — never fails install.

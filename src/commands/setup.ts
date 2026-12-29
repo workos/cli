@@ -49,6 +49,7 @@ import {
   type McpClientTarget,
 } from '../lib/mcp-clients.js';
 import { analytics } from '../utils/analytics.js';
+import { isCommandCanceled, markCommandCanceled } from '../lib/command-cancel.js';
 import { formatWorkOSCommand } from '../utils/command-invocation.js';
 
 export type SetupTrigger = 'login' | 'install' | 'command';
@@ -161,6 +162,10 @@ export async function runSetup(opts: RunSetupOptions): Promise<void> {
     // but record it so the cut-off is observable in telemetry.
     if (isCancel(answer)) {
       emitSetupEvent(opts.trigger, startedAt, 'cancelled', { skills: [], mcpInstalled: [], mcpFailed: [] });
+      // The user wants out of this login/install: make no further offer (the
+      // skills refresh below, which runCli makes next) this run, so one ctrl-c
+      // is enough.
+      if (!isCommand) markCommandCanceled();
       return;
     }
     if (!answer) {
@@ -366,6 +371,8 @@ export async function maybeOfferSkillsUpdate(commandName: string): Promise<void>
     // recorded — so every later command re-prints an offer nobody can answer.
     // Check stdin before emitting any prompt-related output.
     if (isJsonMode() || !isPromptAllowed() || !process.stdin.isTTY || isSetupDeclined()) return;
+    // One ctrl-c ends the run: never follow a canceled command with this prompt.
+    if (isCommandCanceled()) return;
 
     const info = await checkSkills();
     const bundled = info?.bundledVersion;

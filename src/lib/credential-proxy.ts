@@ -97,9 +97,11 @@ const MAX_CONSECUTIVE_FAILURES = 3;
 
 /**
  * Perform token refresh, updating credentials file.
- * Returns true if refresh succeeded.
+ * Returns true if refresh succeeded. `signal` is the proxy's stop signal, so a
+ * refresh still in flight when the proxy stops (on a cancel) doesn't keep the
+ * CLI alive for up to the refresh client's 30s timeout.
  */
-async function doRefresh(): Promise<boolean> {
+async function doRefresh(signal: AbortSignal): Promise<boolean> {
   if (!refreshConfig) {
     logError('[credential-proxy] No refresh config available');
     return false;
@@ -115,7 +117,13 @@ async function doRefresh(): Promise<boolean> {
     trigger: 'lazy',
   });
 
-  const result = await refreshAccessToken(authkitDomain, clientId);
+  const result = await refreshAccessToken(authkitDomain, clientId, { signal });
+
+  // The proxy stopped mid-refresh (the installer was canceled): not a failure.
+  if (result.errorType === 'canceled') {
+    logInfo('[credential-proxy] Token refresh canceled: the proxy stopped');
+    return false;
+  }
 
   if (result.success && result.accessToken && result.expiresAt) {
     // Update credentials file atomically
@@ -164,7 +172,7 @@ async function doRefresh(): Promise<boolean> {
  *
  * @returns Credentials to use for request, or null if unavailable
  */
-async function ensureValidCredentials(thresholdMs: number): Promise<Credentials | null> {
+async function ensureValidCredentials(thresholdMs: number, signal: AbortSignal): Promise<Credentials | null> {
   const creds = getCredentials();
 
   if (!creds?.accessToken) {
@@ -183,7 +191,7 @@ async function ensureValidCredentials(thresholdMs: number): Promise<Credentials 
     logWarn('[credential-proxy] Token expired, waiting for refresh...');
 
     if (!refreshPromise) {
-      refreshPromise = doRefresh()
+      refreshPromise = doRefresh(signal)
         .then(() => {})
         .finally(() => {
           refreshPromise = null;
@@ -199,7 +207,7 @@ async function ensureValidCredentials(thresholdMs: number): Promise<Credentials 
     logInfo(`[credential-proxy] Token expires in ${Math.round(timeUntilExpiry / 1000)}s, triggering refresh`);
 
     if (!refreshPromise) {
-      refreshPromise = doRefresh()
+      refreshPromise = doRefresh(signal)
         .then(() => {})
         .finally(() => {
           refreshPromise = null;
@@ -209,6 +217,71 @@ async function ensureValidCredentials(thresholdMs: number): Promise<Credentials 
   }
 
   return creds;
+}
+
+/**
+ * What one proxy has in flight: upstream requests and a token refresh. When the
+ * installer is canceled, the `claude` child dies mid-request and the proxy
+ * stops. Work left open (a long agent turn, up to the 600s idle timeout, or a
+ * refresh, up to 30s) would keep the CLI alive after "Installer canceled by
+ * user", so stopping aborts it all.
+ */
+class InFlight {
+  private readonly open = new Set<http.ClientRequest>();
+  private readonly aborted = new WeakSet<http.ClientRequest>();
+  private readonly stopController = new AbortController();
+
+  /** Aborted when the proxy stops. Passed to the token refresh. */
+  get stopSignal(): AbortSignal {
+    return this.stopController.signal;
+  }
+
+  /** Whether to skip the upstream call: the proxy stopped or the client left. */
+  shouldSkip(res: http.ServerResponse): boolean {
+    return this.stopController.signal.aborted || res.destroyed;
+  }
+
+  /** Track a request until it closes. Abort it if its client disconnects first. */
+  track(proxyReq: http.ClientRequest, res: http.ServerResponse): void {
+    this.open.add(proxyReq);
+    proxyReq.on('close', () => this.open.delete(proxyReq));
+    res.on('close', () => {
+      if (!res.writableFinished) this.abort(proxyReq);
+    });
+  }
+
+  /**
+   * Handle a response error. Aborting mid-response makes the response emit
+   * 'error', and an unhandled 'error' throws. Only an error this proxy didn't
+   * cause is logged.
+   */
+  onResponseError(
+    proxyReq: http.ClientRequest,
+    proxyRes: http.IncomingMessage,
+    res: http.ServerResponse,
+    label: string,
+  ): void {
+    proxyRes.on('error', (err) => {
+      if (!this.wasAborted(proxyReq)) logError(`[${label}] Upstream response error:`, err.message);
+      res.destroy();
+    });
+  }
+
+  /** True for a request this proxy aborted on purpose: its error is expected. */
+  wasAborted(proxyReq: http.ClientRequest): boolean {
+    return this.aborted.has(proxyReq);
+  }
+
+  /** Abort everything in flight and skip any request that arrives later. */
+  stopAll(): void {
+    this.stopController.abort();
+    for (const proxyReq of this.open) this.abort(proxyReq);
+  }
+
+  private abort(proxyReq: http.ClientRequest): void {
+    this.aborted.add(proxyReq);
+    proxyReq.destroy();
+  }
 }
 
 /**
@@ -223,8 +296,9 @@ export async function startCredentialProxy(options: CredentialProxyOptions): Pro
   refreshConfig = options.refresh ?? null;
   consecutiveFailures = 0;
 
+  const inFlight = new InFlight();
   const server = http.createServer(async (req, res) => {
-    await handleRequest(req, res, upstream, useHttps, thresholdMs);
+    await handleRequest(req, res, upstream, useHttps, thresholdMs, inFlight);
   });
 
   // Find available port
@@ -278,11 +352,11 @@ export async function startCredentialProxy(options: CredentialProxyOptions): Pro
     port,
     url,
     stop: async () => {
-      // Clear refresh state
+      // Clear refresh state (stopServer cancels a refresh still in flight)
       refreshConfig = null;
       refreshPromise = null;
       consecutiveFailures = 0;
-      await stopServer(server);
+      await stopServer(server, inFlight);
     },
   };
 }
@@ -293,9 +367,12 @@ async function handleRequest(
   upstream: URL,
   useHttps: boolean,
   thresholdMs: number,
+  inFlight: InFlight,
 ): Promise<void> {
   // Get valid credentials, potentially triggering refresh
-  const creds = await ensureValidCredentials(thresholdMs);
+  const creds = await ensureValidCredentials(thresholdMs, inFlight.stopSignal);
+  // The proxy may have stopped, or the client gone, while the refresh ran.
+  if (inFlight.shouldSkip(res)) return;
 
   if (!creds?.accessToken) {
     logError('[credential-proxy] No credentials available');
@@ -327,11 +404,14 @@ async function handleRequest(
   const transport = useHttps ? https : http;
 
   const proxyReq = transport.request(requestOptions, (proxyRes) => {
+    inFlight.onResponseError(proxyReq, proxyRes, res, 'credential-proxy');
     res.writeHead(proxyRes.statusCode || 500, filterHeaders(proxyRes.headers));
     proxyRes.pipe(res);
   });
+  inFlight.track(proxyReq, res);
 
   proxyReq.on('error', (err) => {
+    if (inFlight.wasAborted(proxyReq)) return;
     logError('[credential-proxy] Upstream error:', err.message);
 
     if (!res.headersSent) {
@@ -392,7 +472,9 @@ export async function startClaimTokenProxy(options: {
   const upstream = new URL(options.upstreamUrl);
   const useHttps = upstream.protocol === 'https:';
 
+  const inFlight = new InFlight();
   const server = http.createServer(async (req, res) => {
+    if (inFlight.shouldSkip(res)) return;
     const headers = filterHeaders(req.headers);
     headers['x-workos-claim-token'] = options.claimToken;
     headers['x-workos-client-id'] = options.clientId;
@@ -411,12 +493,15 @@ export async function startClaimTokenProxy(options: {
         timeout: UPSTREAM_IDLE_TIMEOUT_MS,
       },
       (proxyRes) => {
+        inFlight.onResponseError(proxyReq, proxyRes, res, 'claim-token-proxy');
         res.writeHead(proxyRes.statusCode || 500, filterHeaders(proxyRes.headers));
         proxyRes.pipe(res);
       },
     );
+    inFlight.track(proxyReq, res);
 
     proxyReq.on('error', (err) => {
+      if (inFlight.wasAborted(proxyReq)) return;
       logError('[claim-token-proxy] Upstream error:', err.message);
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json' });
@@ -457,11 +542,16 @@ export async function startClaimTokenProxy(options: {
   return {
     port,
     url,
-    stop: async () => stopServer(server),
+    stop: async () => stopServer(server, inFlight),
   };
 }
 
-function stopServer(server: http.Server): Promise<void> {
+function stopServer(server: http.Server, inFlight: InFlight): Promise<void> {
+  // Abort upstream calls and a token refresh still in flight, and drop client
+  // connections now: any of them would otherwise keep the process alive after
+  // the agent stopped.
+  inFlight.stopAll();
+  server.closeAllConnections?.();
   return new Promise((resolve, reject) => {
     // Set a timeout for graceful shutdown
     const timeout = setTimeout(() => {

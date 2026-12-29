@@ -197,6 +197,40 @@ describe('prompt coordination (withPrompt)', () => {
     await Promise.all([p1, p2]);
     expect(order).toEqual(['open1', 'open2']);
   });
+
+  // The full-screen installer's Ink unmount unrefs stdin, and readline never
+  // re-refs it, so a terminal prompt opened afterwards (the post-install setup
+  // confirm) drew and the process exited 0 under it.
+  it('re-refs stdin before a terminal prompt opens, so the prompt keeps the process alive', async () => {
+    const order: string[] = [];
+    const ref = vi.spyOn(process.stdin, 'ref').mockImplementation(function (this: typeof process.stdin) {
+      order.push('ref');
+      return this;
+    });
+    vi.mocked(inquirer.confirm).mockImplementation(async () => {
+      order.push('prompt');
+      return true;
+    });
+    try {
+      await ui.confirm({ message: 'Set up now?' });
+      expect(order).toEqual(['ref', 'prompt']);
+    } finally {
+      ref.mockRestore();
+    }
+  });
+
+  it('leaves stdin alone when a UI host answers the prompt', async () => {
+    const ref = vi.spyOn(process.stdin, 'ref');
+    const host: UiHost = { line: vi.fn(), status: vi.fn(), prompt: vi.fn(async () => true) };
+    setUiHost(host);
+    try {
+      await expect(ui.confirm({ message: 'q' })).resolves.toBe(true);
+      expect(ref).not.toHaveBeenCalled();
+    } finally {
+      setUiHost(null);
+      ref.mockRestore();
+    }
+  });
 });
 
 describe('spinner ownership (AUTH-6732)', () => {

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer, type AddressInfo } from 'node:net';
 
 const { mockQuery, mockConfig } = vi.hoisted(() => ({
   mockQuery: vi.fn(),
@@ -88,7 +89,8 @@ import {
   type AgentConfig,
 } from './agent-interface.js';
 import { redactSecretsInText, resetRegisteredSecretsForTests } from '../utils/redact.js';
-import { logInfo } from '../utils/debug.js';
+import { logError, logInfo } from '../utils/debug.js';
+import { AgentRunCanceledError } from './installer-errors.js';
 import { startCredentialProxy, startClaimTokenProxy } from './credential-proxy.js';
 import { getActiveEnvironment, isUnclaimedEnvironment } from './config-store.js';
 import { hasCredentials, getCredentials } from './credentials.js';
@@ -794,5 +796,118 @@ describe('registerEnvSecretsFromToolInput', () => {
     );
 
     expect(redactSecretsInText(written)).toBe(written);
+  });
+});
+
+// Under the full-screen installer, ctrl-c never reaches the SDK's `claude`
+// subprocess as a signal. Unless the cancel aborts the query, the subprocess
+// and the credential proxy keep the CLI alive after "Installer canceled by user".
+describe('runAgent cancellation', () => {
+  type QueryArgs = { prompt: AsyncIterable<unknown>; options: { abortController: AbortController } };
+
+  /** Like the SDK: the query runs until its abortController aborts, then throws. */
+  function queryUntilAborted({ options }: QueryArgs) {
+    async function* responseGenerator(): AsyncGenerator<never> {
+      const { signal } = options.abortController;
+      await new Promise((_resolve, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => reject(Object.assign(new Error('Claude Code process aborted by user'), { name: 'AbortError' })),
+          { once: true },
+        );
+      });
+      // Never reached: the query yields no messages before the abort.
+      yield* [];
+    }
+    return responseGenerator();
+  }
+
+  /** A real listening server standing in for the credential proxy. */
+  async function startProxyServer() {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    vi.mocked(startCredentialProxy).mockResolvedValue({
+      port,
+      url: `http://127.0.0.1:${port}`,
+      stop: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    });
+    return server;
+  }
+
+  async function initializeWithProxy() {
+    vi.mocked(getActiveEnvironment).mockReturnValue(null);
+    vi.mocked(isUnclaimedEnvironment).mockReturnValue(false);
+    vi.mocked(hasCredentials).mockReturnValue(true);
+    vi.mocked(getCredentials).mockReturnValue({
+      accessToken: 'real-workos-token',
+      refreshToken: 'refresh-token',
+      expiresAt: Date.now() + 60_000,
+      userId: 'user_x',
+    });
+    return initializeAgent(
+      { workingDirectory: '/tmp/test', workOSApiKey: 'sk_test_x', workOSApiHost: 'https://api.workos.com' },
+      makeOptions({ skipAuth: false, local: false }),
+    );
+  }
+
+  beforeEach(() => {
+    mockQuery.mockReset();
+    vi.mocked(logError).mockClear();
+    vi.mocked(startCredentialProxy).mockReset();
+  });
+
+  it('aborts the query when the installer cancels, reports a cancel, and closes the proxy', async () => {
+    const server = await startProxyServer();
+    const agentConfig = await initializeWithProxy();
+    expect(server.listening).toBe(true);
+    mockQuery.mockImplementation(queryUntilAborted);
+    const cancel = new AbortController();
+
+    const run = runAgent(agentConfig, 'Test prompt', makeOptions({ abortSignal: cancel.signal }));
+    await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledOnce());
+    const { options } = mockQuery.mock.calls[0][0] as QueryArgs;
+    expect(options.abortController.signal.aborted).toBe(false);
+
+    cancel.abort();
+
+    await expect(run).rejects.toBeInstanceOf(AgentRunCanceledError);
+    expect(options.abortController.signal.aborted).toBe(true);
+    // Nothing from the agent path is left holding the event loop.
+    expect(server.listening).toBe(false);
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  it('treats a query that ends quietly after the abort as canceled, not finished', async () => {
+    mockQuery.mockImplementation(({ options }: QueryArgs) => {
+      async function* responseGenerator(): AsyncGenerator<never> {
+        await new Promise((resolve) => options.abortController.signal.addEventListener('abort', resolve));
+        // Ends with no messages once aborted.
+        yield* [];
+      }
+      return responseGenerator();
+    });
+    const cancel = new AbortController();
+
+    const run = runAgent(makeAgentConfig(), 'Test prompt', makeOptions({ abortSignal: cancel.signal }));
+    await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledOnce());
+    cancel.abort();
+
+    await expect(run).rejects.toBeInstanceOf(AgentRunCanceledError);
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  it('does not start the query when the installer was already canceled, and still closes the proxy', async () => {
+    const server = await startProxyServer();
+    const agentConfig = await initializeWithProxy();
+    const cancel = new AbortController();
+    cancel.abort();
+
+    await expect(
+      runAgent(agentConfig, 'Test prompt', makeOptions({ abortSignal: cancel.signal })),
+    ).rejects.toBeInstanceOf(AgentRunCanceledError);
+
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(server.listening).toBe(false);
   });
 });

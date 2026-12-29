@@ -31,6 +31,12 @@ vi.mock('../utils/exit-codes.js', () => ({
 
 vi.mock('../utils/interaction-mode.js', () => ({
   isPromptAllowed: vi.fn(() => true),
+  isCiMode: vi.fn(() => false),
+}));
+
+// handleInstall drives the real setup offer; only the installer run is faked.
+vi.mock('../run.js', () => ({
+  runInstaller: vi.fn(async () => 'completed'),
 }));
 
 vi.mock('../lib/preferences.js', () => ({
@@ -89,6 +95,8 @@ const { detectMcpClients } = await import('../lib/mcp-clients.js');
 const { analytics } = await import('../utils/analytics.js');
 
 const { runSetup, maybeRunSetupAfter, maybeOfferSkillsUpdate } = await import('./setup.js');
+const { handleInstall } = await import('./install.js');
+const { markCommandCanceled, resetCommandCancelForTests } = await import('../lib/command-cancel.js');
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 const claudeAgent = { name: 'claude-code', displayName: 'Claude Code', globalSkillsDir: '/x', detect: () => true };
@@ -115,6 +123,7 @@ function detectNone() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetCommandCancelForTests();
   vi.mocked(isPromptAllowed).mockReturnValue(true);
   vi.mocked(isJsonMode).mockReturnValue(false);
   vi.mocked(prefs.isSetupDeclined).mockReturnValue(false);
@@ -616,5 +625,67 @@ describe('maybeOfferSkillsUpdate', () => {
     await expect(maybeOfferSkillsUpdate('organization.list')).resolves.toBeUndefined();
 
     expect(analytics.captureException).toHaveBeenCalledWith(expect.any(Error), { 'setup.trigger': 'skills-update' });
+  });
+});
+
+// What runCli does for `workos install`: the handler (installer, then the
+// automatic setup offer), then the skills update offer. One ctrl-c at "Set up
+// now?" used to be followed by "Update them now?" for stale skills.
+describe('one ctrl-c at the setup offer after a completed install', () => {
+  const realStdinIsTTY = process.stdin.isTTY;
+
+  beforeEach(() => {
+    process.stdin.isTTY = true;
+    vi.mocked(checkSkills).mockResolvedValue({
+      bundledVersion: '2.0.0',
+      agents: [{ agent: 'Claude Code', installedVersion: '1.0.0', stale: true }],
+    });
+  });
+
+  afterEach(() => {
+    process.stdin.isTTY = realStdinIsTTY;
+  });
+
+  async function runInstallCommand() {
+    await handleInstall({ _: ['install'], $0: 'workos' } as any);
+    await maybeOfferSkillsUpdate('install');
+  }
+
+  it('ends the run without the skills update prompt and writes no preference', async () => {
+    detectSome();
+    vi.mocked(ui.confirm).mockResolvedValue(CANCEL);
+
+    await runInstallCommand();
+
+    expect(ui.confirm).toHaveBeenCalledOnce();
+    expect(ui.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'Set up now?' }));
+    expect(checkSkills).not.toHaveBeenCalled();
+    // A cancel is not a decline: the setup offer comes back next time.
+    expect(prefs.recordSetupDeclined).not.toHaveBeenCalled();
+    expect(prefs.recordSetupCompleted).not.toHaveBeenCalled();
+    expect(prefs.clearSetupDecline).not.toHaveBeenCalled();
+    expect(prefs.recordSkillsUpdateOffered).not.toHaveBeenCalled();
+    expect(prefs.recordSkillsUpdateRetry).not.toHaveBeenCalled();
+  });
+
+  it('still offers the skills update when there is no setup offer to cancel', async () => {
+    detectSome();
+    vi.mocked(prefs.isSetupCompleted).mockReturnValue(true);
+    vi.mocked(ui.confirm).mockResolvedValue(false);
+
+    await runInstallCommand();
+
+    expect(ui.confirm).toHaveBeenCalledOnce();
+    expect(ui.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'Update them now?' }));
+  });
+
+  // runWithCore records a canceled install before handleInstall returns.
+  it('makes no skills update offer after a canceled install', async () => {
+    markCommandCanceled();
+
+    await maybeOfferSkillsUpdate('install');
+
+    expect(checkSkills).not.toHaveBeenCalled();
+    expect(ui.confirm).not.toHaveBeenCalled();
   });
 });
