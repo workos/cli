@@ -8,6 +8,7 @@ vi.mock('../run.js', () => ({
 // hook. handleInstall just invokes it after a successful install.
 vi.mock('./setup.js', () => ({
   maybeRunSetupAfter: vi.fn(),
+  maybeOfferSkillsUpdate: vi.fn(),
 }));
 
 vi.mock('../utils/ui.js', () => ({
@@ -26,7 +27,8 @@ vi.mock('../utils/debug.js', () => ({
 }));
 
 const { runInstaller } = await import('../run.js');
-const { maybeRunSetupAfter } = await import('./setup.js');
+const { maybeRunSetupAfter, maybeOfferSkillsUpdate } = await import('./setup.js');
+const { runPostCommandOffers, resetPostCommandStateForTests } = await import('../lib/post-command.js');
 const { exitWithError, isJsonMode } = await import('../utils/output.js');
 const ui = await import('../utils/ui.js');
 const { CliExit } = await import('../utils/cli-exit.js');
@@ -45,6 +47,7 @@ describe('handleInstall', () => {
 
   afterEach(() => {
     resetInteractionModeForTests();
+    resetPostCommandStateForTests();
   });
 
   it('runs the setup offer after a successful install', async () => {
@@ -71,6 +74,26 @@ describe('handleInstall', () => {
     expect(runInstaller).toHaveBeenCalledOnce();
     expect(maybeRunSetupAfter).not.toHaveBeenCalled();
     expect(exitWithError).not.toHaveBeenCalled();
+  });
+
+  // runCli runs the post-command offers after the handler returns. A canceled
+  // install must not reach the skills refresh offer ("Update them now?") either.
+  it('skips the skills update offer runCli makes after a canceled install', async () => {
+    vi.mocked(runInstaller).mockResolvedValue('canceled');
+
+    await handleInstall({ _: ['install'], $0: 'workos' } as any);
+    await runPostCommandOffers('install');
+
+    expect(maybeOfferSkillsUpdate).not.toHaveBeenCalled();
+  });
+
+  it('still makes the skills update offer after a completed install', async () => {
+    vi.mocked(runInstaller).mockResolvedValue('completed');
+
+    await handleInstall({ _: ['install'], $0: 'workos' } as any);
+    await runPostCommandOffers('install');
+
+    expect(maybeOfferSkillsUpdate).toHaveBeenCalledWith('install');
   });
 
   it('does not run setup when runInstaller throws', async () => {
