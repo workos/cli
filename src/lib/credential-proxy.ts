@@ -92,6 +92,9 @@ function buildUpstreamPath(reqUrl: string | undefined, upstream: URL): string {
 // Module-level state for lazy refresh
 let refreshPromise: Promise<void> | null = null;
 let refreshConfig: RefreshConfig | null = null;
+// Aborted when the proxy stops, so a refresh still in flight (on a cancel)
+// doesn't keep the CLI alive for up to the refresh client's 30s timeout.
+let refreshAbort: AbortController | null = null;
 let consecutiveFailures = 0;
 const MAX_CONSECUTIVE_FAILURES = 3;
 
@@ -115,7 +118,13 @@ async function doRefresh(): Promise<boolean> {
     trigger: 'lazy',
   });
 
-  const result = await refreshAccessToken(authkitDomain, clientId);
+  const result = await refreshAccessToken(authkitDomain, clientId, { signal: refreshAbort?.signal });
+
+  // The proxy stopped mid-refresh (the installer was canceled): not a failure.
+  if (result.errorType === 'canceled') {
+    logInfo('[credential-proxy] Token refresh canceled: the proxy stopped');
+    return false;
+  }
 
   if (result.success && result.accessToken && result.expiresAt) {
     // Update credentials file atomically
@@ -263,6 +272,7 @@ export async function startCredentialProxy(options: CredentialProxyOptions): Pro
   // Store refresh config for lazy refresh
   refreshConfig = options.refresh ?? null;
   consecutiveFailures = 0;
+  refreshAbort = new AbortController();
 
   const upstreamRequests = new UpstreamRequests();
   const server = http.createServer(async (req, res) => {
@@ -320,7 +330,9 @@ export async function startCredentialProxy(options: CredentialProxyOptions): Pro
     port,
     url,
     stop: async () => {
-      // Clear refresh state
+      // Cancel a refresh still in flight, then clear refresh state
+      refreshAbort?.abort();
+      refreshAbort = null;
       refreshConfig = null;
       refreshPromise = null;
       consecutiveFailures = 0;

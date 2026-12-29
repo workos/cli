@@ -31,6 +31,9 @@ vi.mock('./host-probe.js', () => ({
 
 import { startCredentialProxy, startClaimTokenProxy, type CredentialProxyHandle } from './credential-proxy.js';
 import { logError } from '../utils/debug.js';
+import { analytics } from '../utils/analytics.js';
+import { getCredentials } from './credentials.js';
+import { refreshAccessToken } from './token-refresh-client.js';
 
 /**
  * The socket timeout is the only knob standing between a long agent turn and a
@@ -206,4 +209,71 @@ describe('stopping the proxy with an upstream request in flight', () => {
       expect(logError).not.toHaveBeenCalled();
     },
   );
+});
+
+// The credential proxy's lazy refresh is its own request. A cancel while it was
+// pending left the CLI alive until the token endpoint answered (or 30s).
+describe('stopping the credential proxy during a token refresh', () => {
+  const realGetCredentials = vi.mocked(getCredentials).getMockImplementation();
+
+  afterEach(() => {
+    if (realGetCredentials) vi.mocked(getCredentials).mockImplementation(realGetCredentials);
+    vi.mocked(refreshAccessToken).mockReset();
+  });
+
+  it('aborts the pending refresh and records no refresh failure', async () => {
+    vi.mocked(logError).mockClear();
+    vi.mocked(analytics.capture).mockClear();
+    // Expired: the request waits for the refresh before going upstream.
+    vi.mocked(getCredentials).mockImplementation(() => ({
+      accessToken: 'expired-token',
+      refreshToken: 'refresh-token',
+      expiresAt: Date.now() - 1_000,
+      userId: 'user_x',
+    }));
+    let refreshSignal: AbortSignal | undefined;
+    // Like the real client: pending until its signal aborts, then 'canceled'.
+    vi.mocked(refreshAccessToken).mockImplementation((_domain, _clientId, options) => {
+      refreshSignal = options?.signal;
+      return new Promise((resolve) => {
+        options?.signal?.addEventListener('abort', () =>
+          resolve({ success: false, error: 'Token refresh canceled', errorType: 'canceled' }),
+        );
+      });
+    });
+    const upstreamHit = vi.fn();
+    const upstream = http.createServer((_req, res) => {
+      upstreamHit();
+      res.end();
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()));
+    const onRefreshExpired = vi.fn();
+    const proxy = await startCredentialProxy({
+      upstreamUrl: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+      refresh: { authkitDomain: 'http://127.0.0.1:9', clientId: 'client_x', onRefreshExpired },
+    });
+
+    const client = http.request(`${proxy.url}/v1/messages`, { method: 'POST' });
+    client.on('error', () => {});
+    client.end('{}');
+    await vi.waitFor(() => expect(refreshAccessToken).toHaveBeenCalledOnce());
+    expect(refreshSignal?.aborted).toBe(false);
+
+    const stopped = proxy.stop();
+    const settled = await Promise.race([
+      stopped.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000)),
+    ]);
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+
+    expect(settled).toBe(true);
+    expect(refreshSignal?.aborted).toBe(true);
+    expect(upstreamHit).not.toHaveBeenCalled();
+    expect(onRefreshExpired).not.toHaveBeenCalled();
+    expect(logError).not.toHaveBeenCalled();
+    expect(analytics.capture).not.toHaveBeenCalledWith(
+      'installer.token.refresh',
+      expect.objectContaining({ action: 'refresh_failure' }),
+    );
+  });
 });
